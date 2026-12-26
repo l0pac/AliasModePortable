@@ -24,6 +24,16 @@ pwsh -NoProfile -File scripts/test-portable.ps1
 
 The build refuses to replace an existing output under `dist`. The smoke test copies the clean package to a new temporary directory and creates a synthetic local profile through MCP. It stops the desktop, moves the directory, checks the same profile through the relocated desktop and rejects a corrupt marker. A successful run removes its own temporary copy.
 
+## Import into an unused package
+
+The compiled sidecar accepts an explicit, offline Local data directory. Before starting the new package, close the source and its browsers, keep a separate backup and specify the actual source version. Run this from the new package root.
+
+```powershell
+.\app\aliasmode-sidecar.exe portable-import --from "D:\Offline copy\data" --version 0.1.0-beta.80
+```
+
+Only the matching software version is accepted. The version is supplied by the operator. The importer copies the Local database, profile directories, config, tray settings and extensions to a temporary directory, verifies hashes and runs SQLite integrity checks on the copy. It refuses to merge into existing data. It rejects active sessions, pending writes, Cloud mode, a local API key and linked paths. It does not import logs, queued jobs, downloaded engines or Windows credentials. Treat the source as trusted and confidential. Never use a live store or a folder from an unknown third party.
+
 ## Upstream preflight
 
 Run `pwsh -NoProfile -File scripts/check-portable-upstream.ps1 -Tag v0.1.0-beta.82` in the repository to check a specific release against committed HEAD. Without a tag the check uses the most recently published beta. It fetches a candidate reference and computes the merge tree without changing the branch, index or files. A conflict fails the job. A clean merge is only a preflight result.

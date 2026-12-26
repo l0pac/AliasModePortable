@@ -5,7 +5,7 @@ import manifest from "./aliasmode-portable.json";
 
 export const marker = "aliasmode-portable.json";
 
-function plain(path: string, directory: boolean) {
+export function plain(path: string, directory: boolean) {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile())
       || relative(path, realpathSync.native(path)) !== "") {
@@ -13,7 +13,7 @@ function plain(path: string, directory: boolean) {
   }
 }
 
-export function portableLayout(executable: string, args: readonly string[]) {
+export function packageRoot(executable: string) {
   const app = dirname(resolve(executable));
   if (basename(app) !== "app") throw new Error("Expected the portable app folder");
   plain(app, true);
@@ -23,6 +23,12 @@ export function portableLayout(executable: string, args: readonly string[]) {
   if (lstatSync(file).size > 1024 || readFileSync(file, "utf8").trim() !== JSON.stringify(manifest)) {
     throw new Error("Invalid portable manifest");
   }
+  return root;
+}
+
+export function portableLayout(executable: string, args: readonly string[]) {
+  const root = packageRoot(executable);
+  const app = join(root, "app");
   const data = join(root, "data");
   const flags = new Map([
     ["--state-root", data], ["--desktop-root", data],

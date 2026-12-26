@@ -84,7 +84,29 @@ $moved=Join-Path $base 'Перенос 2'
 Move-Item -LiteralPath $out -Destination $moved
 Test-PortableDesktop $moved $false
 if((Test-Path $env:ALIASMODE_STATE_ROOT) -or (Test-Path $out)){throw 'state leaked outside portable root'}
+if (Get-ChildItem -LiteralPath $base -Directory | Where-Object { $_.FullName -notin @($moved,$env:APPDATA,$env:LOCALAPPDATA) }) {
+  throw 'Unexpected directory outside the moved package'
+}
 if (Get-ChildItem -LiteralPath $env:APPDATA,$env:LOCALAPPDATA -Filter '*aliasmode*' -Force) { throw 'AliasMode state in AppData' }
+$source = Join-Path $base 'Offline data'
+# WebView2 can release its final handles just after the desktop exits.
+$deadline = (Get-Date).AddSeconds(15)
+while ($true) {
+  try { [IO.Directory]::Move((Join-Path $moved 'data'), $source); break }
+  catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+    if ((Get-Date) -ge $deadline) { throw }
+    Start-Sleep -Milliseconds 250
+  }
+}
+$db = Join-Path $source 'profiles.sqlite'
+$before = (Get-FileHash -LiteralPath $db).Hash
+$version = (Get-Item "$moved\app\aliasmode.exe").VersionInfo.ProductVersion
+& "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before) { throw 'Offline import failed' }
+& "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version 2>$null
+if ($LASTEXITCODE -eq 0) { throw 'Import overwrote an existing profile store' }
+Test-PortableDesktop $moved $false
+Write-Output "PASS - offline Local import preserved source and refused overwrite"
 Set-Content -LiteralPath "$moved\aliasmode-portable.json" -Value '{}' -Encoding utf8NoBOM
 $invalid = Start-Process -FilePath "$moved\app\aliasmode.exe" -ArgumentList '--background' -WindowStyle Hidden -PassThru
 if (!$invalid.WaitForExit(15000) -or $invalid.ExitCode -eq 0) { throw 'Desktop accepted invalid marker' }

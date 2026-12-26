@@ -539,9 +539,6 @@ pub fn run() {
             std::process::exit(1);
         });
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data.join("webview"));
-        for key in ["TEMP", "TMP", "TMPDIR"] {
-            std::env::set_var(key, data.join("tmp"));
-        }
     }
     // WebKitGTK's DMA-BUF renderer shows an empty window with several graphics drivers
     // (NVIDIA in particular). The dashboard needs no GPU path.

@@ -49,7 +49,7 @@ jobs:
           components: rustfmt
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test portable/layout.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
+      - run: bun test portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
       - name: Fetch pinned Firefox archive
         shell: pwsh
         run: |

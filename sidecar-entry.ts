@@ -12,7 +12,14 @@ import { defaultAutomationPort, portableBuild } from "./paths.ts";
 export const MCP_MODE = "__mcp";
 
 if (import.meta.main) {
+  const [mode, ...args] = process.argv.slice(2);
   if (portableBuild) {
+    // Import must run before anything creates the destination database.
+    if (mode === "portable-import") {
+      const { importCommand } = await import("./portable/import.ts");
+      await importCommand(args);
+      process.exit(0);
+    }
     try {
       Object.assign(process.env, portableLayout(process.execPath, process.argv.slice(2)));
       process.env.ALIASMODE_PORTABLE = "1";
@@ -22,7 +29,6 @@ if (import.meta.main) {
       process.exit(1);
     }
   }
-  const [mode, ...args] = process.argv.slice(2);
   if (mode === MCP_MODE) {
     const { runAgentHelper } = await import("./agent/aliasmode-mcp.ts");
     await runAgentHelper(args);
