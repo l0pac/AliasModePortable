@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
   constants, copyFileSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, readdirSync,
-  readFileSync, renameSync, rmSync, statfsSync,
+  readFileSync, renameSync, rmdirSync, rmSync, statfsSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
@@ -12,6 +12,7 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { HostProcessSnapshot } from "../launcher.ts";
 import { packageRoot, plain } from "./layout.ts";
+import type { Managed } from "./managed-contract.ts";
 
 type Scan = () => Promise<HostProcessSnapshot | null>;
 type Entry = { name: string; directory: boolean; bytes: number };
@@ -26,12 +27,17 @@ function contains(parent: string, child: string) {
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
 }
 
-async function assertClosed(source: string, scan: Scan) {
+async function assertClosed(source: string, scan: Scan, managed?: Managed) {
   const snapshot = await scan();
   if (!snapshot || snapshot.incomplete) throw new ImportError("Cannot confirm that the source is closed.");
+  // The forwarding CLI waits for this child with --from in its own command
+  // line. Exclude only our OS parent at this exact, admitted launcher path.
+  const forwarder = managed && join(managed.root, "aliasmode-cli.exe");
   const prefix = source.toLowerCase().replaceAll("/", "\\");
   if (exists(join(source, "agent-runtime.json")) || snapshot.records.some((p) => {
     if (p.pid === process.pid) return false;
+    if (forwarder && p.pid === process.ppid && p.executablePath === forwarder &&
+        p.executablePathExact !== false) return false;
     const command = [p.executablePath, p.commandLine, ...(p.argv ?? [])].join(" ").toLowerCase().replaceAll("/", "\\");
     return command.includes(prefix + "\\") || command.includes(prefix + '"') || command.trimEnd().endsWith(prefix)
       || command.includes(prefix + " ");
@@ -92,16 +98,19 @@ function checkCopy(stage: string) {
   }
 }
 
-export async function importLocal(executable: string, from: string, version: string, scan: Scan) {
-  const root = packageRoot(executable);
+export async function importLocal(executable: string, from: string, version: string, scan: Scan, managed?: Managed) {
+  const root = managed?.pair ?? packageRoot(executable);
   const target = join(root, "data");
   if (version !== ALIASMODE_VERSION) throw new ImportError("Source and portable application versions must match.");
   if (!isAbsolute(from)) throw new ImportError("Specify an absolute source folder.");
   const source = resolve(from);
-  if (contains(source, root) || contains(root, source)) throw new ImportError("Overlapping source and destination.");
-  if (exists(target)) throw new ImportError("Use an unused package without a data folder. Import never merges profiles.");
+  const packageDir = managed?.root ?? root;
+  if (contains(source, packageDir) || contains(packageDir, source)) throw new ImportError("Overlapping source and destination.");
+  if (managed ? readdirSync(target).length !== 0 : exists(target)) {
+    throw new ImportError("Use an unused package. Import never merges profiles.");
+  }
   plain(source, true);
-  await assertClosed(source, scan);
+  await assertClosed(source, scan, managed);
   const entries = inventory(source);
   const disk = statfsSync(root);
   const bytes = entries.reduce((sum, entry) => sum + Math.ceil(entry.bytes / disk.bsize) * disk.bsize, 0);
@@ -122,13 +131,16 @@ export async function importLocal(executable: string, from: string, version: str
       }
     }
     const count = checkCopy(stage);
-    await assertClosed(source, scan);
+    await assertClosed(source, scan, managed);
     if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) throw new ImportError("Source changed during import.");
     for (const [name, hash] of hashes) {
       if (await digest(join(source, name)) !== hash) throw new ImportError("Source changed during import.");
     }
-    await assertClosed(source, scan);
-    if (exists(target)) throw new ImportError("Another process initialized the destination.");
+    await assertClosed(source, scan, managed);
+    // Managed admission holds access.lock exclusively. Never remove populated
+    // data. A crash in this gap leaves missing data and blocks future startup.
+    if (managed) rmdirSync(target);
+    else if (exists(target)) throw new ImportError("Another process initialized the destination.");
     renameSync(stage, target);
     committed = true;
     return count;
@@ -137,13 +149,13 @@ export async function importLocal(executable: string, from: string, version: str
   }
 }
 
-export async function importCommand(args: string[]) {
+export async function importCommand(args: string[], managed?: Managed) {
   try {
     if (args.length !== 4 || args[0] !== "--from" || args[2] !== "--version") {
       throw new ImportError("Use portable-import --from <offline data folder> --version <source version>");
     }
     const { readHostProcessSnapshot } = await import("../launcher.ts");
-    const count = await importLocal(process.execPath, args[1]!, args[3]!, readHostProcessSnapshot);
+    const count = await importLocal(process.execPath, args[1]!, args[3]!, readHostProcessSnapshot, managed);
     console.log("Imported Local profiles:", count);
   } catch (error) {
     console.error(error instanceof ImportError ? error.message : "Import failed. Check source files, database integrity and permissions.");

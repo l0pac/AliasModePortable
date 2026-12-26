@@ -1,12 +1,25 @@
 # Run in a separate pwsh process. All test writes go into a new synthetic installation.
 [CmdletBinding()]
-param([string]$Package = "dist\AliasModePortable-debug")
+param([string]$Package = "dist\AliasModePortable-debug", [switch]$Managed)
 
 $ErrorActionPreference = 'Stop'
 $packagePath = (Resolve-Path -LiteralPath $Package).Path
 if (!(Test-Path -LiteralPath "$packagePath\aliasmode-portable.json") -or
     (Test-Path -LiteralPath "$packagePath\data")) { throw 'Expected a fresh portable build without data' }
-$base = Join-Path $env:TEMP ("portable-test-" + [guid]::NewGuid().ToString('N'))
+$scratch = if ($Managed) { (Resolve-Path "$PSScriptRoot\..\src-tauri\target").Path } else { $env:TEMP }
+$base = Join-Path $scratch ("portable-test-" + [guid]::NewGuid().ToString('N'))
+$logs = if ($env:BB_THREAD_STORAGE) { $env:BB_THREAD_STORAGE } else { $base }
+$pair = ''
+if ($Managed) {
+  $pair = (Get-Content "$packagePath\current.json" -Raw | ConvertFrom-Json).pair
+  if ($pair -cnotmatch '^sets/[a-f0-9]{32}$') { throw 'Invalid build pointer' }
+  $pair = $pair.Replace('/','\')
+  if (Get-ChildItem "$packagePath\$pair\data" -Force) { throw 'Expected an empty build' }
+}
+function Get-TestPair([string]$root) {
+  if ($Managed) { return Join-Path $root $pair }
+  return $root
+}
 $out = Join-Path $base 'Копия 1'
 $env:APPDATA = Join-Path $base 'Roaming'
 $env:LOCALAPPDATA = Join-Path $base 'Local'
@@ -29,12 +42,13 @@ New-Item -ItemType Directory -Path $decoys | Out-Null
 Write-Output "Test directory $base"
 robocopy $packagePath $out /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -gt 7) { throw 'Cannot copy package' }
-$sidecar = Join-Path $out 'app\aliasmode-sidecar.exe'
-New-Item -ItemType Directory -Path "$out\data" | Out-Null
-$pointer | ConvertTo-Json | Set-Content -LiteralPath "$out\data\storage-location.json" -Encoding utf8NoBOM
-$pointerHash = (Get-FileHash -LiteralPath "$out\data\storage-location.json").Hash
+$active = Get-TestPair $out
+$sidecar = if ($Managed) { "$out\aliasmode-cli.exe" } else { "$out\app\aliasmode-sidecar.exe" }
+if (!$Managed) { New-Item -ItemType Directory -Path "$active\data" | Out-Null }
+$pointer | ConvertTo-Json | Set-Content -LiteralPath "$active\data\storage-location.json" -Encoding utf8NoBOM
+$pointerHash = (Get-FileHash -LiteralPath "$active\data\storage-location.json").Hash
 & $sidecar list
-if ($LASTEXITCODE -ne 0 -or !(Test-Path "$out\data\profiles.sqlite")) { throw 'CLI chose the wrong database' }
+if ($LASTEXITCODE -ne 0 -or !(Test-Path "$active\data\profiles.sqlite")) { throw 'CLI chose the wrong database' }
 & $sidecar list --state-root $base 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'CLI accepted a different state root' }
 & $sidecar list --default-state-root $base 2>$null
@@ -95,41 +109,202 @@ public static class PortableSmoke {
  }
 }
 '@
+function Test-ManagedMcp([string]$root,[string]$active) {
+  foreach ($exe in "$root\AliasModePortable.exe","$active\app\aliasmode.exe") {
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $pe = [BitConverter]::ToInt32($bytes,60)
+    if ([BitConverter]::ToUInt16($bytes,$pe+92) -ne 2) { throw 'Expected GUI subsystem' }
+  }
+  $start = [Diagnostics.ProcessStartInfo]::new("$root\aliasmode-mcp.exe")
+  $start.ArgumentList.Add('serve')
+  $start.CreateNoWindow = $true
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+  $server = [Diagnostics.Process]::Start($start)
+  try {
+    $request = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}'
+    $server.StandardInput.WriteLine($request)
+    $reply = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(20)).Result | ConvertFrom-Json
+    if ($reply.id -ne 1 -or !$reply.result.serverInfo) { throw 'MCP handshake failed' }
+    try {
+      ([IO.File]::Open("$root\session.lock",'Open','Read','None')).Dispose()
+      throw 'MCP did not hold session.lock'
+    } catch [IO.IOException] {
+      if (($_.Exception.HResult -band 65535) -ne 32) { throw }
+    }
+  } finally {
+    $server.StandardInput.Close()
+    if (!$server.WaitForExit(15000) -or $server.ExitCode) { throw "MCP PID $($server.Id) did not exit cleanly" }
+  }
+  "PASS - both GUI subsystems, MCP stdio handshake and shutdown PID $($server.Id)"
+}
+function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[string]$version) {
+  $inactive = Join-Path "$root\sets" ([guid]::NewGuid().ToString('N'))
+  robocopy $active $inactive /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
+  if ($LASTEXITCODE -gt 7) { throw 'Cannot create inactive copy' }
+  function Assert-Denied([string]$reason, [string]$set = $active) {
+    $app = "$set\app"
+    $guis = @("$app\aliasmode.exe")
+    if ($set -eq $active) {
+      $guis += "$root\AliasModePortable.exe"
+      & "$root\aliasmode-cli.exe" list 2>$null
+      if ($LASTEXITCODE -ne 1) { throw "Root CLI accepted $reason" }
+      & "$root\aliasmode-mcp.exe" version 2>$null
+      if ($LASTEXITCODE -ne 1) { throw "Root MCP accepted $reason" }
+    }
+    foreach ($gui in $guis) {
+      $attempt = Start-Process $gui -ArgumentList '--background' -WindowStyle Hidden -PassThru
+      if (!$attempt.WaitForExit(10000) -or $attempt.ExitCode -ne 1) { throw "GUI accepted $reason, PID $($attempt.Id)" }
+    }
+    & "$app\aliasmode-mcp.exe" version 2>$null
+    if ($LASTEXITCODE -ne 1) { throw "Direct MCP accepted $reason" }
+    & "$app\aliasmode-sidecar.exe" list 2>$null
+    if ($LASTEXITCODE -ne 1) { throw "Direct CLI accepted $reason" }
+    & "$app\aliasmode-sidecar.exe" __mcp version 2>$null
+    if ($LASTEXITCODE -ne 1) { throw "Direct sidecar MCP accepted $reason" }
+    $errorText = & "$app\aliasmode-sidecar.exe" portable-import --from $source --version $version 2>&1
+    if ($LASTEXITCODE -ne 1 -or "$errorText" -notmatch 'cannot open its data folder') { throw "Import passed admission for $reason" }
+    if ((Get-ChildItem "$active\data","$inactive\data" -Force) -or (Test-Path "$root\data")) {
+      throw "Data touched during $reason"
+    }
+    "PASS - rejected $reason before initialization"
+  }
+  Assert-Denied 'inactive snapshot' $inactive
+  & "$inactive\app\playwright\node\node.exe" "$inactive\app\playwright\agent\mcp-host.mjs" 2>$null
+  if ($LASTEXITCODE -ne 1) { throw 'Inactive Node host accepted direct startup' }
+  $current = [IO.File]::ReadAllText("$root\current.json")
+  $journal = [IO.File]::ReadAllText("$root\journal.json")
+  $manifest = [IO.File]::ReadAllText("$root\aliasmode-portable.json")
+  foreach ($name in 'current.json','journal.json','aliasmode-portable.json') {
+    [IO.File]::Move("$root\$name","$root\$name.absent")
+    try {
+      Assert-Denied "missing $name"
+      if (Test-Path -LiteralPath "$root\$name") { throw "Recreated $name on startup" }
+    } finally { [IO.File]::Move("$root\$name.absent","$root\$name") }
+  }
+  [IO.File]::WriteAllText("$root\current.json",'{"pair":"sets/../../app"}')
+  Assert-Denied 'traversal'
+  [IO.File]::WriteAllText("$root\current.json",'{"pair":"sets/' + (Split-Path $inactive -Leaf) + '"}')
+  Assert-Denied 'current pointing to another valid set'
+  [IO.File]::WriteAllText("$root\current.json",$current)
+  [IO.File]::WriteAllText("$root\journal.json",$journal.Replace('"checksum":"','"checksum":"0'))
+  Assert-Denied 'bad journal checksum'
+  $payload = ($journal | ConvertFrom-Json).payload.Replace('"tx":null','"tx":{"phase":"switching"}')
+  $checksum = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($payload))).ToLowerInvariant()
+  [IO.File]::WriteAllText("$root\journal.json",([ordered]@{payload=$payload;checksum=$checksum} | ConvertTo-Json -Compress))
+  Assert-Denied 'interrupted transaction with valid checksum'
+  [IO.File]::WriteAllText("$root\journal.json",$journal)
+  [IO.File]::WriteAllText("$root\aliasmode-portable.json",'{"product":"AliasModePortable","schema":1}')
+  Assert-Denied 'legacy portable marker'
+  [IO.File]::WriteAllText("$root\aliasmode-portable.json",$manifest)
+  foreach ($file in 'gate.lock','session.lock','access.lock') {
+    $lock = [IO.File]::Open("$root\$file",'Open','Read','None')
+    try { Assert-Denied "exclusive $file" } finally { $lock.Dispose() }
+  }
+  [IO.File]::WriteAllText("$root\update.block",'')
+  Assert-Denied 'persistent update prohibition'
+  Remove-Item -LiteralPath "$root\update.block"
+  $env:ALIASMODE_PORTABLE_RUN = 'a' * 32
+  try {
+    Assert-Denied 'incomplete launch context'
+    $env:ALIASMODE_PORTABLE_APP = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes("$active\app")).ToLowerInvariant()
+    $env:ALIASMODE_PORTABLE_DATA = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes("$inactive\data")).ToLowerInvariant()
+    Assert-Denied 'mismatched launch data'
+  } finally {
+    $env:ALIASMODE_PORTABLE_RUN = $null
+    $env:ALIASMODE_PORTABLE_APP = $null
+    $env:ALIASMODE_PORTABLE_DATA = $null
+  }
+
+  # Another process mentions this exact source. The root CLI must not
+  # accidentally suppress it when excluding its own forwarding command line.
+  $start = [Diagnostics.ProcessStartInfo]::new((Get-Command bun.exe).Source)
+  $start.CreateNoWindow = $true
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+  foreach ($arg in @('-e','console.log("ready"); await Bun.stdin.text()', '--', $source)) { $start.ArgumentList.Add($arg) }
+  $busy = [Diagnostics.Process]::Start($start)
+  try {
+    if ($busy.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).Result -ne 'ready') { throw 'Fixture failed' }
+    $errorText = & "$root\aliasmode-cli.exe" portable-import --from $source --version $version 2>&1
+    if ($LASTEXITCODE -ne 1 -or $busy.HasExited -or "$errorText" -notmatch 'Close the source' -or
+        (Get-ChildItem "$active\data" -Force)) { throw 'Busy source accepted' }
+    "PASS - import rejected unrelated fixture PID $($busy.Id)"
+  } finally {
+    $busy.StandardInput.Close()
+    if (!$busy.WaitForExit(10000) -or $busy.ExitCode) { throw "Fixture PID $($busy.Id) did not exit cleanly" }
+  }
+}
 function Test-PortableDesktop([string]$root,[bool]$create) {
-  $exe=Join-Path $root 'app\aliasmode.exe'
-  $helper=Join-Path $root 'app\aliasmode-mcp.exe'
-  $marker=Join-Path $root 'data\agent-runtime.json'
-  $proc=Start-Process -FilePath $exe -ArgumentList '--background' -WorkingDirectory $base -WindowStyle Hidden -PassThru -RedirectStandardError "$base\stderr-$create.log"
+  $active = Get-TestPair $root
+  $exe = if ($Managed) { "$root\AliasModePortable.exe" } else { "$active\app\aliasmode.exe" }
+  $helper = if ($Managed) { "$root\aliasmode-mcp.exe" } else { "$active\app\aliasmode-mcp.exe" }
+  $marker=Join-Path $active 'data\agent-runtime.json'
+  if (Test-Path $marker) { throw 'Stale descriptor' }
+  if (Get-NetTCPConnection -LocalPort 50401 -State Listen -ErrorAction SilentlyContinue) { throw 'Portable port occupied' }
+  $stderr = Join-Path $logs ("desktop-" + [guid]::NewGuid().ToString('N') + ".log")
+  $proc=Start-Process -FilePath $exe -ArgumentList '--background' -WorkingDirectory $base -WindowStyle Hidden -PassThru -RedirectStandardError $stderr
+  $desktop = $proc
+  $gate = $null
   try {
     $deadline=(Get-Date).AddSeconds(45)
     while(!(Test-Path $marker) -and !$proc.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-    if(!(Test-Path $marker)){Get-Content "$base\stderr-$create.log" -Tail 6; throw "No readiness descriptor. Exit $($proc.ExitCode)"}
+    if(!(Test-Path $marker)){Get-Content $stderr -Tail 6; throw "No readiness descriptor. Exit $($proc.ExitCode)"}
     $r=Get-Content $marker -Raw | ConvertFrom-Json
-    if($r.desktopPid -ne $proc.Id -or $r.readiness -ne 'local'){throw 'wrong desktop'}
+    if ($Managed) {
+      $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id) AND ProcessId = $([int]$r.desktopPid)"
+      if ($child.ExecutablePath -ne "$active\app\aliasmode.exe") { throw 'Wrong desktop child' }
+      $desktop = Get-Process -Id $child.ProcessId
+      $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id) AND ProcessId = $([int]$r.sidecarPid)"
+      if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong sidecar child' }
+      "Launcher PID $($proc.Id), desktop PID $($desktop.Id), sidecar PID $($worker.ProcessId)"
+    }
+    if($r.desktopPid -ne $desktop.Id -or $r.readiness -ne 'local'){throw 'wrong desktop'}
     $listener = Get-NetTCPConnection -LocalPort 50401 -State Listen -ErrorAction Stop
     if ($listener.OwningProcess -ne $r.sidecarPid -or $listener.LocalAddress -ne '127.0.0.1') {
       throw 'Expected an isolated portable loopback endpoint'
     }
-    Test-PortableStorage $root $r
+    Test-PortableStorage $active $r
     if($create){
+      # The stdio host can start the desktop on demand. Use our verified live instance.
+      if ($Managed) { Test-ManagedMcp $root $active }
       $result= & $helper profiles create --name PortableFixture
       if($LASTEXITCODE -ne 0){throw 'fixture creation failed'}
     }
     $list= & $helper profiles list
     if($LASTEXITCODE -ne 0 -or ($list -join "`n") -notmatch 'PortableFixture'){throw "fixture missing"}
-    if(!(Test-Path "$root\data\webview\EBWebView")){throw 'Wrong WebView location'}
+    if(!(Test-Path "$active\data\webview\EBWebView")){throw 'Wrong WebView location'}
+    if ($Managed) {
+      $gate = [IO.File]::Open("$root\gate.lock",'Open','Read','None')
+      try {
+        $exclusive = [IO.File]::Open("$root\session.lock",'Open','Read','None')
+        $exclusive.Dispose()
+        throw 'Session not held'
+      } catch [IO.IOException] {
+        if (($_.Exception.HResult -band 65535) -ne 32) { throw }
+      }
+      & "$root\aliasmode-cli.exe" list 2>$null
+      if (!$LASTEXITCODE) { throw 'Gate did not block new CLI' }
+    }
     "PASS - desktop + MCP + local profile + WebView ($root)"
   } finally {
+    if(!$desktop.HasExited){
+      [PortableSmoke]::Close($desktop.Id)
+    }
     if(!$proc.HasExited){
-      [PortableSmoke]::Close($proc.Id)
       if(!$proc.WaitForExit(20000)){throw "Test desktop did not exit. PID $($proc.Id)"}
+    }
+    if ($gate) {
+      $gate.Dispose()
+      ([IO.File]::Open("$root\session.lock",'Open','Read','None')).Dispose()
+      'PASS - gate denied CLI during live session, exclusive session available after clean shutdown'
     }
     if($proc.ExitCode -ne 0 -or (Test-Path $marker)){throw "Unclean exit $($proc.ExitCode)"}
   }
   if (Get-ChildItem -LiteralPath $decoys -Force) { throw 'Storage written into an override directory' }
 }
-Set-Content -LiteralPath "$out\data\config.json" -Value '{"version":1,"mode":"local","localAnalytics":false}' -Encoding utf8NoBOM
-Set-Content -LiteralPath "$out\data\tray.json" -Value '{"version":1,"closeToTray":false}' -Encoding utf8NoBOM
+Set-Content -LiteralPath "$active\data\config.json" -Value '{"version":1,"mode":"local","localAnalytics":false}' -Encoding utf8NoBOM
+Set-Content -LiteralPath "$active\data\tray.json" -Value '{"version":1,"closeToTray":false}' -Encoding utf8NoBOM
 Test-PortableDesktop $out $true
 # Repeat with only the on-disk pointer so environment precedence cannot mask it.
 $env:ALIASMODE_DEFAULT_DATA_DIR = $null
@@ -137,8 +312,9 @@ $env:ALIASMODE_DATA_DIR = $null
 $env:ALIASMODE_RUNTIMES_DIR = $null
 $moved=Join-Path $base 'Перенос 2'
 Move-Item -LiteralPath $out -Destination $moved
+$active = Get-TestPair $moved
 Test-PortableDesktop $moved $false
-if ((Get-FileHash -LiteralPath "$moved\data\storage-location.json").Hash -ne $pointerHash) {
+if ((Get-FileHash -LiteralPath "$active\data\storage-location.json").Hash -ne $pointerHash) {
   throw 'Storage pointer was modified'
 }
 if((Test-Path $env:ALIASMODE_STATE_ROOT) -or (Test-Path $out)){throw 'state leaked outside portable root'}
@@ -150,7 +326,7 @@ $source = Join-Path $base 'Offline data'
 # WebView2 can release its final handles just after the desktop exits.
 $deadline = (Get-Date).AddSeconds(15)
 while ($true) {
-  try { [IO.Directory]::Move((Join-Path $moved 'data'), $source); break }
+  try { [IO.Directory]::Move((Join-Path $active 'data'), $source); break }
   catch [System.IO.IOException], [System.UnauthorizedAccessException] {
     if ((Get-Date) -ge $deadline) { throw }
     Start-Sleep -Milliseconds 250
@@ -158,20 +334,33 @@ while ($true) {
 }
 $db = Join-Path $source 'profiles.sqlite'
 $before = (Get-FileHash -LiteralPath $db).Hash
-$version = (Get-Item "$moved\app\aliasmode.exe").VersionInfo.ProductVersion
-& "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version
+$version = (Get-Item "$active\app\aliasmode.exe").VersionInfo.ProductVersion
+$importer = "$active\app\aliasmode-sidecar.exe"
+if ($Managed) {
+  New-Item -ItemType Directory -Path "$active\data" | Out-Null
+  Test-ManagedRefusals $moved $active $source $version
+  $importer = "$moved\aliasmode-cli.exe"
+}
+& $importer portable-import --from $source --version $version
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before) { throw 'Offline import failed' }
-if (Test-Path -LiteralPath "$moved\data\storage-location.json") { throw 'Imported an external storage pointer' }
-& "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version 2>$null
+if (Test-Path -LiteralPath "$active\data\storage-location.json") { throw 'Imported an external storage pointer' }
+& $importer portable-import --from $source --version $version 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'Import overwrote an existing profile store' }
 Test-PortableDesktop $moved $false
 Write-Output "PASS - offline Local import preserved source and refused overwrite"
 Set-Content -LiteralPath "$moved\aliasmode-portable.json" -Value '{}' -Encoding utf8NoBOM
-$invalid = Start-Process -FilePath "$moved\app\aliasmode.exe" -ArgumentList '--background' -WindowStyle Hidden -PassThru
+$invalid = Start-Process -FilePath "$active\app\aliasmode.exe" -ArgumentList '--background' -WindowStyle Hidden -PassThru
 if (!$invalid.WaitForExit(15000) -or $invalid.ExitCode -eq 0) { throw 'Desktop accepted invalid marker' }
-& "$moved\app\aliasmode-mcp.exe" version 2>$null
+& "$active\app\aliasmode-mcp.exe" version 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'MCP accepted invalid marker' }
 Write-Output "PASS - invalid manifest rejected"
+if ($Managed) {
+  if ((Get-ChildItem -LiteralPath $env:APPDATA,$env:LOCALAPPDATA -Filter '*aliasmode*' -Force -Recurse) -or
+      (Test-Path "$moved\data") -or (Test-Path "$moved\app") -or (Test-Path $env:ALIASMODE_STATE_ROOT)) {
+    throw 'Unexpected portable fallback after refusal'
+  }
+  Write-Output 'PASS - no AliasMode fallback in isolated AppData or beside sets'
+}
 # Only the disposable copy created by this invocation can be removed.
 if ((Resolve-Path -LiteralPath $base).Path -ne $base -or (Split-Path $base -Leaf) -notmatch '^portable-test-[a-f0-9]{32}$') {
   throw 'Unexpected scratch path'

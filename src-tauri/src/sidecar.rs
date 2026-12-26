@@ -411,6 +411,12 @@ pub async fn launch_and_verify(
         .env("ALIASMODE_PLAYWRIGHT_RUNTIME", playwright_runtime)
         .env("ALIASMODE_FIREFOX_BINARY_PATH", &firefox.executable)
         .env("ALIASMODE_FIREFOX_BINARY_SHA256", &firefox.sha256);
+    // The managed child's cwd is data. Bun 1.2 can mangle non-ASCII
+    // inherited TEMP paths before entry, then pins absolute paths itself.
+    #[cfg(feature = "managed-portable")]
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        command = command.env(key, "tmp");
+    }
     if let Some(dir) = runtimes_dir {
         command = command.env("ALIASMODE_RUNTIMES_DIR", dir);
     }

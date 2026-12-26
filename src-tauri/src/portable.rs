@@ -4,10 +4,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(not(feature = "managed-portable"), test))]
 const MARKER: &str = "aliasmode-portable.json";
+#[cfg(any(not(feature = "managed-portable"), test))]
 const SCHEMA: &str = include_str!("../../portable/aliasmode-portable.json");
 
-fn plain(path: &Path, directory: bool) -> io::Result<()> {
+pub(crate) fn plain(path: &Path, directory: bool) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     let redirected = {
@@ -25,6 +27,7 @@ fn plain(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(not(feature = "managed-portable"), test))]
 fn layout(app: &Path) -> io::Result<PathBuf> {
     if app.file_name() != Some("app".as_ref()) {
         return Err(io::Error::other("Expected the portable app folder"));
@@ -39,7 +42,13 @@ fn layout(app: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::other("Invalid portable manifest"));
     }
     let data = root.join("data");
-    for path in [&data, &data.join("tmp"), &data.join("webview")] {
+    fs::create_dir_all(&data)?;
+    prepare(data)
+}
+
+fn prepare(data: PathBuf) -> io::Result<PathBuf> {
+    plain(&data, true)?;
+    for path in [&data.join("tmp"), &data.join("webview")] {
         match fs::create_dir(path) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             result => result?,
@@ -49,6 +58,11 @@ fn layout(app: &Path) -> io::Result<PathBuf> {
     // Reject links before even the first read of config, database or credentials.
     for entry in fs::read_dir(&data)? {
         let entry = entry?;
+        #[cfg(feature = "managed-portable")]
+        if entry.file_type()?.is_file() {
+            crate::managed::single_file(&entry.path())?;
+            continue;
+        }
         plain(&entry.path(), entry.file_type()?.is_dir())?;
     }
     Ok(data)
@@ -58,11 +72,33 @@ pub fn resolve(_app: &tauri::AppHandle) -> Result<PathBuf, String> {
     from_exe()
 }
 
+#[cfg(not(feature = "managed-portable"))]
 pub fn from_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let app = exe.parent().ok_or("Missing application path")?;
     layout(app)
         .map_err(|e| format!("Check {MARKER} and the data folder in the portable package. {e}"))
+}
+
+#[cfg(feature = "managed-portable")]
+pub fn from_exe() -> Result<PathBuf, String> {
+    // Admission happens once, before Tauri. Shutdown and credential cleanup
+    // must keep using this snapshot even when new launches are prohibited.
+    static SESSION: std::sync::OnceLock<Result<crate::managed::Session, String>> =
+        std::sync::OnceLock::new();
+    SESSION
+        .get_or_init(|| {
+            let session =
+                crate::managed::Session::internal("aliasmode.exe").map_err(|e| e.to_string())?;
+            prepare(session.data.clone()).map_err(|e| e.to_string())?;
+            for key in ["TEMP", "TMP", "TMPDIR"] {
+                std::env::set_var(key, session.data.join("tmp"));
+            }
+            Ok(session)
+        })
+        .as_ref()
+        .map(|session| session.data.clone())
+        .map_err(Clone::clone)
 }
 
 // Keep the OS lock for the desktop lifetime. An abandoned file is harmless.

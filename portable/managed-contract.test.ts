@@ -1,0 +1,66 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { marker, plain } from "./layout.ts";
+import { journal, pointer, select } from "./managed-contract.ts";
+import manifest from "./managed-marker.json";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
+});
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "managed-test-"));
+  roots.push(root);
+  const key = "a".repeat(32);
+  const pair = join(root, "sets", key);
+  const app = join(pair, "app");
+  const write = (name: string, value: string) => writeFileSync(join(root, name), value);
+  write(marker, JSON.stringify(manifest));
+  write("current.json", pointer(key));
+  write("journal.json", journal(key));
+  for (const file of ["AliasModePortable.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"]) write(file, "");
+  for (const dir of ["firefox", "playwright/node", "playwright/agent"]) mkdirSync(join(app, dir), { recursive: true });
+  for (const file of ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "firefox/aliasmode.exe",
+    "playwright/node/node.exe", "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs"]) {
+    writeFileSync(join(app, file), "");
+  }
+  const check = () => select(root, app, (path, dir = false) => plain(path, dir));
+  return { root, pair, app, key, write, check };
+}
+
+test("only the exact relative pointer and idle journal are admissible", () => {
+  const { root, pair, app, key, write, check } = fixture();
+  expect(check()).toEqual({ root, pair, app, data: join(pair, "data") });
+  for (const value of ["", "{}", pointer(key.toUpperCase()), pointer(key + "/../app"),
+    JSON.stringify({ pair }), pointer(key) + "\n", '{"pair":"..",' + pointer(key).slice(1)]) {
+    write("current.json", value);
+    expect(check).toThrow();
+  }
+  write("current.json", pointer(key));
+  for (const value of ["{}", journal("b".repeat(32)), journal(key) + " "]) {
+    write("journal.json", value);
+    expect(check).toThrow();
+  }
+});
+
+test("incomplete writes and ambiguous markers block admission", () => {
+  for (const file of ["journal.json.tmp", "current.json.tmp", "portable.txt", "portable", "update.block"]) {
+    const { write, check } = fixture();
+    write(file, "");
+    expect(check).toThrow();
+  }
+  const { pair, check } = fixture();
+  writeFileSync(join(pair, marker), JSON.stringify(manifest));
+  expect(check).toThrow();
+});
+
+test("a redirected sets directory cannot select an external application", () => {
+  const { root, check } = fixture();
+  rmSync(join(root, "sets"), { recursive: true });
+  const external = fixture();
+  symlinkSync(join(external.root, "sets"), join(root, "sets"), process.platform === "win32" ? "junction" : "dir");
+  expect(check).toThrow();
+});

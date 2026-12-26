@@ -1,10 +1,26 @@
 /** Build a clean local test package, never overlay an existing profile. */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { compileSidecar, prepareWindowsBundle } from "./prepare-windows-bundle.ts";
+import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 import { marker } from "../portable/layout.ts";
+import { initialize } from "../portable/managed.ts";
 
 const repo = resolve(import.meta.dir, "..");
+const managed = process.argv.includes("--managed");
+const resources = join(repo, "src-tauri", "resources");
+
+// Offline use of an already prepared workspace. Verify the pinned archive,
+// packaged Firefox and Node 22.23.2 x64 before reusing local build inputs.
+function checkCachedInputs() {
+  const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  if (hash(process.env.ALIASMODE_FIREFOX_ARCHIVE!) !== process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 ||
+      hash(join(resources, "firefox", "aliasmode.exe")) !== process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 ||
+      hash(join(resources, "playwright", "node", "node.exe")) !==
+        "0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4") {
+    throw new Error("Unverified local portable build inputs");
+  }
+}
 
 async function assemble(destination: string, profile: "debug" | "release") {
   const out = resolve(destination);
@@ -13,17 +29,35 @@ async function assemble(destination: string, profile: "debug" | "release") {
   const parent = resolve(out, "..");
   mkdirSync(parent, { recursive: true });
   const stage = mkdtempSync(join(parent, ".portable-build-"));
-  const app = join(stage, "app");
+  const app = join(managed ? initialize(stage) : stage, "app");
   mkdirSync(app);
   const copy = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe"]) copy(join(target, file), join(app, file));
-  for (const dir of ["playwright", "firefox"]) copy(join(repo, "src-tauri", "resources", dir), join(app, dir));
+  copy(join(resources, "firefox"), join(app, "firefox"));
+  const runtime = join(app, "playwright");
+  copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
+  stageAgentRuntime(repo, runtime);
+  if (managed) {
+    const agent = join(runtime, "agent");
+    const guard = await Bun.build({
+      entrypoints: [join(repo, "portable", "managed-host.ts")],
+      target: "node", outdir: agent, naming: "managed-host.mjs",
+    });
+    if (!guard.success) throw new AggregateError(guard.logs, "Cannot build managed MCP admission");
+    const host = join(agent, "mcp-host.mjs");
+    writeFileSync(host, 'import "./managed-host.mjs";\n' + readFileSync(host, "utf8"));
+  }
   // Compile separately so a subsequent installer build cannot pick up a portable sidecar.
-  await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, true);
+  await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, managed ? "managed" : true);
   for (const file of ["LICENSE", "NOTICE", "firefox-data/LICENSE", "web/fonts/Inter-LICENSE.txt"]) {
     copy(join(repo, file), join(stage, file));
   }
-  copy(join(repo, "portable", marker), join(stage, marker));
+  if (managed) {
+    copy(join(target, "portable-gui.exe"), join(stage, "AliasModePortable.exe"));
+    for (const name of ["aliasmode-cli.exe", "aliasmode-mcp.exe"]) {
+      copy(join(target, "portable-console.exe"), join(stage, name));
+    }
+  } else copy(join(repo, "portable", marker), join(stage, marker));
   renameSync(stage, out);
   console.log(out);
 }
@@ -31,13 +65,15 @@ async function assemble(destination: string, profile: "debug" | "release") {
 if (import.meta.main) {
   if (Bun.version !== "1.2.21") throw new Error("Portable builds require Bun 1.2.21 (MCP compatibility).");
   const profile = process.argv.includes("--debug") ? "debug" : "release";
-  const out = join(repo, "dist", "AliasModePortable-" + profile);
+  const out = join(repo, "dist", (managed ? "AliasModePortable-managed-" : "AliasModePortable-") + profile);
   if (existsSync(out)) throw new Error("Output already exists: " + out);
   // Pin the matching archive and its executable independently of the caller.
   process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 = "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f";
   process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db";
-  await prepareWindowsBundle();
-  const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", "portable",
+  if (process.argv.includes("--offline")) checkCachedInputs();
+  else await prepareWindowsBundle();
+  const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", managed ? "managed-portable" : "portable",
+    ...(process.argv.includes("--offline") ? ["--offline"] : []),
     "--manifest-path", "src-tauri/Cargo.toml", "--target-dir", "src-tauri/target",
     ...(profile === "debug" ? [] : ["--release"])],
   { cwd: repo, stdout: "inherit", stderr: "inherit" });

@@ -11,6 +11,17 @@ default-run = "aliasmode"
 [features]
 # Fork-only distribution. Installed builds retain the original layout.
 portable = []
+managed-portable = ["portable"]
+
+[[bin]]
+name = "portable-gui"
+path = "src/bin/portable-gui.rs"
+required-features = ["managed-portable"]
+
+[[bin]]
+name = "portable-console"
+path = "src/bin/portable-console.rs"
+required-features = ["managed-portable"]
 
 [lib]
 name = "aliasmode_desktop"

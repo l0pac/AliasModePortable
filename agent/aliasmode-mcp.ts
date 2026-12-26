@@ -7,6 +7,7 @@ import { configureClients, type SetupClient } from "./setup.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 
 const VERSION = ALIASMODE_VERSION;
+declare const ALIASMODE_MANAGED_BUILD: boolean;
 // Tauri keeps Linux resources in lib/<productName> beside bin.
 const LINUX_RESOURCE_DIR = "AliasMode";
 
@@ -44,6 +45,9 @@ function runtimeRoot(): string {
 
 /** The aliasmode-mcp launcher next to the sidecar program; client configurations keep this path. */
 function helperExecutable(): string {
+  if (typeof ALIASMODE_MANAGED_BUILD !== "undefined" && ALIASMODE_MANAGED_BUILD) {
+    return join(dirname(desktopExecutable()), "aliasmode-mcp.exe");
+  }
   return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
 }
 
@@ -59,6 +63,7 @@ function nodeExecutable(root: string): string {
 function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keys = [
     "ALIASMODE_MCP_DIAGNOSTICS",
+    "ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP",
     "APPDATA",
     "HOME",
     "HOMEDRIVE",

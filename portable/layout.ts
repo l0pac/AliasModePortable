@@ -7,7 +7,7 @@ export const marker = "aliasmode-portable.json";
 
 export function plain(path: string, directory: boolean) {
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile())
+  if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1)
       || relative(path, realpathSync.native(path)) !== "") {
     throw new Error("Portable storage must not redirect to another location");
   }
@@ -26,8 +26,8 @@ export function packageRoot(executable: string) {
   return root;
 }
 
-export function portableLayout(executable: string, args: readonly string[]) {
-  const root = packageRoot(executable);
+export function portableLayout(executable: string, args: readonly string[], pair?: string) {
+  const root = pair ?? packageRoot(executable);
   const app = join(root, "app");
   const data = join(root, "data");
   const flags = new Map([
@@ -42,10 +42,11 @@ export function portableLayout(executable: string, args: readonly string[]) {
       throw new Error("Portable data paths cannot be overridden");
     }
   }
-  for (const dir of [data, join(data, "tmp")]) {
-    mkdirSync(dir, { recursive: true });
-    plain(dir, true);
-  }
+  if (!pair) mkdirSync(data, { recursive: true });
+  plain(data, true);
+  const tmp = join(data, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  plain(tmp, true);
   for (const entry of readdirSync(data, { withFileTypes: true })) {
     plain(join(data, entry.name), entry.isDirectory());
   }

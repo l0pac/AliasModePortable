@@ -3,6 +3,8 @@ mod credentials;
 // Portable fork: exclude the AppData resolver entirely from standalone builds.
 #[cfg_attr(feature = "portable", path = "portable.rs")]
 mod data_dir;
+#[cfg(feature = "managed-portable")]
+pub mod managed;
 mod releases;
 mod runtime_descriptor;
 mod shutdown;

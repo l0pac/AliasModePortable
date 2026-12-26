@@ -73,6 +73,7 @@ export function helperEnvironment(): NodeJS.ProcessEnv {
   for (const key of [
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "XDG_DATA_HOME",
+    "ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP",
   ]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }

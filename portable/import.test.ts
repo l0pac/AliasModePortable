@@ -93,6 +93,27 @@ test("incompatible, busy and inconclusive sources fail without touching the dest
   expect(existsSync(data)).toBe(false);
 });
 
+test("managed import never excludes a different process by name, PID or path alone", async () => {
+  const { exe, source, pkg, data } = fixture();
+  const managed = { root: pkg, pair: pkg, app: join(pkg, "app"), data };
+  mkdirSync(data);
+  const parent = { pid: process.ppid, executablePath: join(pkg, "aliasmode-cli.exe"),
+    commandLine: 'portable-import --from "' + source + '"' };
+  for (const other of [
+    { ...parent, pid: process.pid + 1000000 },
+    { ...parent, executablePath: join(pkg, "other", "aliasmode-cli.exe") },
+    { ...parent, executablePathExact: false },
+  ]) {
+    await expect(importLocal(exe, source, ALIASMODE_VERSION, async () => ({
+      incomplete: false, records: [other],
+    }), managed)).rejects.toThrow("Close");
+    expect(readdirSync(data)).toEqual([]);
+  }
+  expect(await importLocal(exe, source, ALIASMODE_VERSION, async () => ({
+    incomplete: false, records: [parent],
+  }), managed)).toBe(1);
+});
+
 test("changes during staging abort the import and discard only its temporary copy", async () => {
   const { pkg, source, exe } = fixture();
   let scans = 0;
