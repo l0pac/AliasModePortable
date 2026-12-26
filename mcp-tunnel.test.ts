@@ -4,6 +4,33 @@ import { expect, test } from "bun:test";
 import { WebSocket } from "ws";
 import { MCP_TUNNEL_PROTOCOL } from "./contracts/cloud-v1.ts";
 import { McpTunnelRuntime, type TunnelSocket } from "./mcp-tunnel.ts";
+import { dirname, join } from "node:path";
+
+test("only the managed build forwards launch context and pins the secondary Bun TEMP", () => {
+  for (const mode of ["installed", "simple", "managed"]) {
+    const child = Bun.spawnSync([
+      process.execPath,
+      "--define=ALIASMODE_PORTABLE_BUILD=" + (mode !== "installed"),
+      "--define=ALIASMODE_MANAGED_BUILD=" + (mode === "managed"),
+      "-e", `
+        import { helperEnvironment } from "./mcp-tunnel.ts";
+        import { desktopExecutable } from "./agent/aliasmode-mcp.ts";
+        process.env.TEMP = process.env.TMP = process.env.TMPDIR = "Копия/tmp";
+        const { TEMP, TMP, TMPDIR, ALIASMODE_PORTABLE_RUN, ALIASMODE_DESKTOP_EXE } = helperEnvironment();
+        console.log(JSON.stringify([desktopExecutable(), TEMP, TMP, TMPDIR, ALIASMODE_PORTABLE_RUN, ALIASMODE_DESKTOP_EXE]));
+      `,
+    ], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ALIASMODE_DESKTOP_EXE: "wrong.exe", ALIASMODE_PORTABLE_RUN: "a".repeat(32) },
+    });
+    expect(child.exitCode).toBe(0);
+    const app = dirname(process.execPath);
+    const exe = mode === "managed" ? join(app, "..", "..", "..", "AliasModePortable.exe")
+      : join(app, process.platform === "win32" ? (mode === "simple" ? "aliasmode.exe" : "AliasMode.exe") : "aliasmode");
+    const temp = mode === "managed" ? "tmp" : "Копия/tmp";
+    expect(JSON.parse(child.stdout.toString())).toEqual([exe, temp, temp, temp, mode === "managed" ? "a".repeat(32) : null, null]);
+  }
+});
 
 class FakeSocket extends EventEmitter {
   readyState: number = WebSocket.CONNECTING;

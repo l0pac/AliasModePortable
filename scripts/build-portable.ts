@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
-import { marker } from "../portable/layout.ts";
+import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { initialize } from "../portable/managed.ts";
 
 const repo = resolve(import.meta.dir, "..");
@@ -37,16 +37,20 @@ async function assemble(destination: string, profile: "debug" | "release") {
   const runtime = join(app, "playwright");
   copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
   stageAgentRuntime(repo, runtime);
+  const agent = join(runtime, "agent");
+  const host = join(agent, "mcp-host.mjs");
   if (managed) {
-    const agent = join(runtime, "agent");
+    copy(join(target, "examples", "managed_host.dll"), join(agent, "managed-host.node"));
     const guard = await Bun.build({
       entrypoints: [join(repo, "portable", "managed-host.ts")],
       target: "node", outdir: agent, naming: "managed-host.mjs",
     });
     if (!guard.success) throw new AggregateError(guard.logs, "Cannot build managed MCP admission");
-    const host = join(agent, "mcp-host.mjs");
-    writeFileSync(host, 'import "./managed-host.mjs";\n' + readFileSync(host, "utf8"));
   }
+  const binding = managed
+    ? 'import { desktop as ALIASMODE_PACKAGED_DESKTOP } from "./managed-host.mjs";'
+    : 'const ALIASMODE_PACKAGED_DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "aliasmode.exe");';
+  writeFileSync(host, binding + "\n" + readFileSync(host, "utf8"));
   // Compile separately so a subsequent installer build cannot pick up a portable sidecar.
   await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, managed ? "managed" : true);
   for (const file of ["LICENSE", "NOTICE", "firefox-data/LICENSE", "web/fonts/Inter-LICENSE.txt"]) {
@@ -65,14 +69,21 @@ async function assemble(destination: string, profile: "debug" | "release") {
 if (import.meta.main) {
   if (Bun.version !== "1.2.21") throw new Error("Portable builds require Bun 1.2.21 (MCP compatibility).");
   const profile = process.argv.includes("--debug") ? "debug" : "release";
-  const out = join(repo, "dist", (managed ? "AliasModePortable-managed-" : "AliasModePortable-") + profile);
+  const index = process.argv.indexOf("--output-name");
+  const name = index < 0 ? (managed ? "AliasModePortable-managed-" : "AliasModePortable-") + profile : process.argv[index + 1];
+  if (!name || !/^[a-z0-9][a-z0-9_-]*$/i.test(name)) throw new Error("Use one new directory name under dist");
+  const dist = join(repo, "dist");
+  mkdirSync(dist, { recursive: true });
+  plain(dist, true);
+  const out = join(dist, name);
   if (existsSync(out)) throw new Error("Output already exists: " + out);
   // Pin the matching archive and its executable independently of the caller.
   process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 = "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f";
-  process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db";
+  process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = firefoxSha256;
   if (process.argv.includes("--offline")) checkCachedInputs();
   else await prepareWindowsBundle();
   const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", managed ? "managed-portable" : "portable",
+    ...(managed ? ["--example", "managed_host"] : []),
     ...(process.argv.includes("--offline") ? ["--offline"] : []),
     "--manifest-path", "src-tauri/Cargo.toml", "--target-dir", "src-tauri/target",
     ...(profile === "debug" ? [] : ["--release"])],

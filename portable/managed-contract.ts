@@ -47,7 +47,7 @@ export function select(root: string, expectedApp: string, checked: Check) {
   for (const name of ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe"]) checked(join(app, name));
   for (const dir of ["firefox", "playwright", "playwright/node", "playwright/agent"]) checked(join(app, dir), true);
   for (const file of ["firefox/aliasmode.exe", "playwright/node/node.exe",
-    "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs"]) {
+    "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs", "playwright/agent/managed-host.node"]) {
     checked(join(app, file));
   }
   return { root, pair, app, data: join(pair, "data") };

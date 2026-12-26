@@ -669,9 +669,8 @@ export async function createAliasModeMcp(options = {}) {
 export function sanitizeEnvironment(env = process.env) {
   const allowed = new Set([
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
-    "ALIASMODE_APP_VERSION", "ALIASMODE_DESKTOP_EXE", "ALIASMODE_MCP_DIAGNOSTICS",
+    "ALIASMODE_APP_VERSION", "ALIASMODE_MCP_DIAGNOSTICS",
     "ALIASMODE_RUNTIME_DESCRIPTOR",
-    "ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
     // Linux: the app that the host may start needs the desktop session, and the data folder.
     "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
@@ -683,14 +682,16 @@ export function sanitizeEnvironment(env = process.env) {
 
 async function main() {
   sanitizeEnvironment();
-  const desktopExecutable = join(
+  // Only portable packaging supplies this module binding. Start a fresh
+  // desktop session without propagating the MCP launch context.
+  const desktopExecutable = typeof ALIASMODE_PACKAGED_DESKTOP !== "undefined" ? ALIASMODE_PACKAGED_DESKTOP : join(
     dirname(fileURLToPath(import.meta.url)),
     "..",
     "..",
     // macOS: Contents/Resources -> Contents/MacOS; Linux: lib/<app> -> bin.
     ...(process.platform === "darwin" ? ["..", "MacOS", "aliasmode"]
       : process.platform === "linux" ? ["..", "..", "bin", "aliasmode"]
-      : process.env.ALIASMODE_PORTABLE_RUN ? ["aliasmode.exe"] : ["AliasMode.exe"]),
+      : ["AliasMode.exe"]),
   );
   const host = await createAliasModeMcp({ runtime: { desktopExecutable } });
   let shuttingDown = false;

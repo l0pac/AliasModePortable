@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { managedBuild } from "./paths.ts";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -73,10 +74,11 @@ export function helperEnvironment(): NodeJS.ProcessEnv {
   for (const key of [
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "XDG_DATA_HOME",
-    "ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP",
+    ...(managedBuild ? ["ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP"] : []),
   ]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
+  if (managedBuild) env.TEMP = env.TMP = env.TMPDIR = "tmp";
   return env;
 }
 
@@ -370,6 +372,7 @@ export class McpTunnelRuntime implements McpTunnelLifecycle {
       {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        cwd: managedBuild ? process.env.ALIASMODE_STATE_ROOT : undefined,
         env: helperEnvironment(),
       },
     ));

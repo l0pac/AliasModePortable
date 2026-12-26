@@ -5,10 +5,14 @@ use std::{env, io, process::Command};
 
 fn launch() -> io::Result<()> {
     let exe = env::current_exe()?;
-    let name = match exe.file_name().and_then(|s| s.to_str()) {
-        Some(name @ ("aliasmode-cli.exe" | "aliasmode-mcp.exe")) => name,
-        _ => return Err(io::Error::other("Unknown portable launcher")),
-    };
+    let name = ["aliasmode-cli.exe", "aliasmode-mcp.exe"]
+        .into_iter()
+        .find(|name| {
+            exe.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        })
+        .ok_or_else(|| io::Error::other("Unknown portable launcher"))?;
     let session = Session::launcher(name)?;
     let mut command = Command::new(session.app.join("aliasmode-sidecar.exe"));
     if name == "aliasmode-mcp.exe" {

@@ -13,6 +13,13 @@ default-run = "aliasmode"
 portable = []
 managed-portable = ["portable"]
 
+# Explicit build target for the packaged Node host only.
+[[example]]
+name = "managed_host"
+path = "src/managed_host.rs"
+crate-type = ["cdylib"]
+required-features = ["managed-portable"]
+
 [[bin]]
 name = "portable-gui"
 path = "src/bin/portable-gui.rs"

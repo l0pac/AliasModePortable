@@ -24,7 +24,8 @@ function fixture() {
   for (const file of ["AliasModePortable.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"]) write(file, "");
   for (const dir of ["firefox", "playwright/node", "playwright/agent"]) mkdirSync(join(app, dir), { recursive: true });
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "firefox/aliasmode.exe",
-    "playwright/node/node.exe", "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs"]) {
+    "playwright/node/node.exe", "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs",
+    "playwright/agent/managed-host.node"]) {
     writeFileSync(join(app, file), "");
   }
   const check = () => select(root, app, (path, dir = false) => plain(path, dir));

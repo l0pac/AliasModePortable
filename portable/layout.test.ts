@@ -46,6 +46,9 @@ test("desktop, CLI and MCP follow the executable after a move, regardless of cwd
   const env = portableLayout(relocated, ["__mcp", "version"]);
   expect(env.ALIASMODE_RUNTIME_DESCRIPTOR).toBe(join(moved, "data", "agent-runtime.json"));
   expect(env.ALIASMODE_DESKTOP_EXE).toBe(join(moved, "app", "aliasmode.exe"));
+  const standalone = Object.assign({ ALIASMODE_FIREFOX_BINARY_SHA256: "untrusted" }, env);
+  expect(standalone.ALIASMODE_FIREFOX_BINARY_PATH).toBe(join(moved, "app", "firefox", "aliasmode.exe"));
+  expect(standalone.ALIASMODE_FIREFOX_BINARY_SHA256).toBe("b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db");
   expect(env.ALIASMODE_STATE_ROOT).toBe(join(moved, "data"));
   expect(env.ALIASMODE_DEFAULT_DATA_DIR).toBe(join(moved, "data"));
   expect(env.ALIASMODE_DATA_DIR).toBe(join(moved, "data"));

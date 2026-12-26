@@ -2,8 +2,8 @@
 import { dlopen } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
-import { dirname, join, parse, resolve } from "node:path";
-import { marker, plain } from "./layout.ts";
+import { dirname, join, parse } from "node:path";
+import { marker, physicalPath, plain } from "./layout.ts";
 import { journal, launchContext, pointer, select, type Managed } from "./managed-contract.ts";
 import manifest from "./managed-marker.json";
 
@@ -11,6 +11,7 @@ const wide = (name: string) => Buffer.from(name + "\0", "utf16le");
 function kernel() {
   if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 required");
   return dlopen("kernel32.dll", {
+    GetModuleFileNameW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
     GetFileAttributesW: { args: ["ptr"], returns: "u32" },
     GetDriveTypeW: { args: ["ptr"], returns: "u32" },
     GetVolumeInformationW: { args: ["ptr", "ptr", "u32", "ptr", "ptr", "ptr", "ptr", "u32"], returns: "i32" },
@@ -22,11 +23,14 @@ function kernel() {
 let api: ReturnType<typeof kernel> | undefined;
 const win = () => api ??= kernel();
 const id = () => randomUUID().replaceAll("-", "");
-function checked(path: string, dir = false) {
+function rejectReparse(path: string) {
   const attributes = win().GetFileAttributesW(wide(path));
   if (attributes === 0xffffffff || (attributes & 0x400)) {
     throw new Error("Missing or redirected portable component");
   }
+}
+function checked(path: string, dir = false) {
+  rejectReparse(path);
   plain(path, dir);
 }
 
@@ -41,22 +45,29 @@ function lock(root: string, name: string, exclusive = false) {
 
 // Keep both handles open until process exit, even if a command returns while
 // the Bun event loop still owns the server, a worker, or the MCP host.
-export function admit(executable: string, importing: boolean): Managed {
-  const exe = resolve(executable);
-  const root = dirname(dirname(dirname(dirname(exe))));
-  const drive = parse(root).root;
+export function admit(importing: boolean): Managed {
+  // Bun's process.execPath can already have followed a junction. Inspect
+  // the original loaded module name before resolving the physical path.
+  const buffer = Buffer.alloc(32768 * 2);
+  const length = win().GetModuleFileNameW(null, buffer, buffer.length / 2);
+  if (!length || length >= buffer.length / 2) throw new Error("Cannot identify portable sidecar");
+  const image = buffer.toString("utf16le", 0, length * 2);
+  const drive = parse(image).root;
   const fs = Buffer.alloc(64);
   if (!/^[a-z]:\\$/i.test(drive) || ![2, 3].includes(win().GetDriveTypeW(wide(drive))) ||
       !win().GetVolumeInformationW(wide(drive), null, 0, null, null, null, fs, 32) ||
       fs.toString("utf16le").split("\0")[0] !== "NTFS") {
     throw new Error("Local or removable NTFS drive required");
   }
-  for (let dir = root; dir !== drive; dir = dirname(dir)) checked(dir, true);
+  const exe = physicalPath(image, false, rejectReparse);
+  const root = dirname(dirname(dirname(dirname(exe))));
   const release = lock(root, "gate.lock");
   try {
     lock(root, "session.lock");
     const result = select(root, dirname(exe), checked);
-    if (exe !== join(result.app, "aliasmode-sidecar.exe")) throw new Error("Misplaced sidecar");
+    if (exe !== physicalPath(join(result.app, "aliasmode-sidecar.exe"), false, rejectReparse)) {
+      throw new Error("Misplaced sidecar");
+    }
     launchContext(result, true);
     lock(root, "access.lock", importing);
     checked(result.data, true);

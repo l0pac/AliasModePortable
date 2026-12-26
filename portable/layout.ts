@@ -4,6 +4,25 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import manifest from "./aliasmode-portable.json";
 
 export const marker = "aliasmode-portable.json";
+// Portable builds verify this same pinned executable before packaging.
+export const firefoxSha256 = "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db";
+
+// Check the original spelling, drive first. realpath alone would silently
+// admit an alias through a junction. Never case-fold distinct NTFS entries.
+export function physicalPath(path: string, directory: boolean, inspect?: (path: string) => void) {
+  const parents: string[] = [];
+  for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) parents.push(dir);
+  for (const dir of parents.reverse()) {
+    inspect?.(dir);
+    if (!lstatSync(dir).isDirectory()) throw new Error("Redirected portable parent");
+  }
+  inspect?.(path);
+  const entry = lstatSync(path);
+  if (!(directory ? entry.isDirectory() : entry.isFile() && entry.nlink === 1)) {
+    throw new Error("Unsafe portable path");
+  }
+  return realpathSync.native(path);
+}
 
 export function plain(path: string, directory: boolean) {
   const stat = lstatSync(path);
@@ -58,6 +77,8 @@ export function portableLayout(executable: string, args: readonly string[], pair
     ALIASMODE_STORAGE_WARNING: "",
     ALIASMODE_RUNTIME_DESCRIPTOR: join(data, "agent-runtime.json"),
     ALIASMODE_DESKTOP_EXE: join(app, "aliasmode.exe"),
+    ALIASMODE_FIREFOX_BINARY_PATH: join(app, "firefox", "aliasmode.exe"),
+    ALIASMODE_FIREFOX_BINARY_SHA256: firefoxSha256,
     ALIASMODE_PLAYWRIGHT_RUNTIME: join(app, "playwright"),
     TEMP: join(data, "tmp"), TMP: join(data, "tmp"), TMPDIR: join(data, "tmp"),
   };

@@ -275,8 +275,8 @@ async fn wait_for_health(port: u16, nonce: &str, root: &Path) -> Result<(), Stri
     }
 }
 
-fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
-    Ok(app
+fn scrubbed_sidecar_command(app: &AppHandle, data: &Path) -> Result<Command, String> {
+    let command = app
         .shell()
         .sidecar("aliasmode-sidecar")
         .map_err(|error| error.to_string())?
@@ -289,7 +289,18 @@ fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
         .env("ALIASMODE_RUNTIMES_DIR", "")
         .env("ALIASMODE_STORAGE_WARNING", "")
         .env("HUB_URL", "")
-        .env("HUB_PASSWORD", ""))
+        .env("HUB_PASSWORD", "");
+    // Both server and import start Bun in the validated data directory.
+    // Before JS entry Bun 1.2 needs an ASCII relative TEMP on Windows.
+    #[cfg(feature = "managed-portable")]
+    let command = command
+        .current_dir(data)
+        .env("TEMP", "tmp")
+        .env("TMP", "tmp")
+        .env("TMPDIR", "tmp");
+    #[cfg(not(feature = "managed-portable"))]
+    let _ = data;
+    Ok(command)
 }
 
 fn import_command_args(
@@ -319,9 +330,11 @@ pub async fn run_import(
     source: Option<&Path>,
     profile_root: Option<&Path>,
 ) -> Result<ImportRecord, String> {
-    let (mut events, child) = scrubbed_sidecar_command(app)?
+    let command = scrubbed_sidecar_command(app, data_dir)?;
+    #[cfg(not(feature = "managed-portable"))]
+    let command = command.current_dir(data_dir.parent().unwrap_or(data_dir));
+    let (mut events, child) = command
         .args(import_command_args(data_dir, source, profile_root))
-        .current_dir(data_dir.parent().unwrap_or(data_dir))
         .spawn()
         .map_err(|error| error.to_string())?;
     let mut stdout = Vec::new();
@@ -400,7 +413,7 @@ pub async fn launch_and_verify(
     agent_nonce: &str,
     background: bool,
 ) -> Result<(SidecarSupervisor, u16), String> {
-    let mut command = scrubbed_sidecar_command(app)?
+    let mut command = scrubbed_sidecar_command(app, data_dir)?
         .args(command_args(default_data_dir, data_dir))
         .current_dir(data_dir)
         .env("ALIASMODE_DEFAULT_DATA_DIR", default_data_dir)
@@ -411,12 +424,6 @@ pub async fn launch_and_verify(
         .env("ALIASMODE_PLAYWRIGHT_RUNTIME", playwright_runtime)
         .env("ALIASMODE_FIREFOX_BINARY_PATH", &firefox.executable)
         .env("ALIASMODE_FIREFOX_BINARY_SHA256", &firefox.sha256);
-    // The managed child's cwd is data. Bun 1.2 can mangle non-ASCII
-    // inherited TEMP paths before entry, then pins absolute paths itself.
-    #[cfg(feature = "managed-portable")]
-    for key in ["TEMP", "TMP", "TMPDIR"] {
-        command = command.env(key, "tmp");
-    }
     if let Some(dir) = runtimes_dir {
         command = command.env("ALIASMODE_RUNTIMES_DIR", dir);
     }

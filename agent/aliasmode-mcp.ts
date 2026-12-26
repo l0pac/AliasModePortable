@@ -5,9 +5,9 @@ import process from "node:process";
 import { discoverRuntime } from "./runtime-client.mjs";
 import { configureClients, type SetupClient } from "./setup.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
+import { managedBuild, portableBuild } from "../paths.ts";
 
 const VERSION = ALIASMODE_VERSION;
-declare const ALIASMODE_MANAGED_BUILD: boolean;
 // Tauri keeps Linux resources in lib/<productName> beside bin.
 const LINUX_RESOURCE_DIR = "AliasMode";
 
@@ -45,15 +45,15 @@ function runtimeRoot(): string {
 
 /** The aliasmode-mcp launcher next to the sidecar program; client configurations keep this path. */
 function helperExecutable(): string {
-  if (typeof ALIASMODE_MANAGED_BUILD !== "undefined" && ALIASMODE_MANAGED_BUILD) {
+  if (managedBuild) {
     return join(dirname(desktopExecutable()), "aliasmode-mcp.exe");
   }
   return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
 }
 
-function desktopExecutable(): string {
-  return process.env.ALIASMODE_DESKTOP_EXE
-    || join(dirname(process.execPath), process.platform === "win32" ? "AliasMode.exe" : "aliasmode");
+export function desktopExecutable(): string {
+  if (managedBuild) return join(dirname(process.execPath), "..", "..", "..", "AliasModePortable.exe");
+  return join(dirname(process.execPath), process.platform === "win32" ? (portableBuild ? "aliasmode.exe" : "AliasMode.exe") : "aliasmode");
 }
 
 function nodeExecutable(root: string): string {
@@ -63,7 +63,6 @@ function nodeExecutable(root: string): string {
 function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keys = [
     "ALIASMODE_MCP_DIAGNOSTICS",
-    "ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_DATA", "ALIASMODE_PORTABLE_APP",
     "APPDATA",
     "HOME",
     "HOMEDRIVE",
@@ -157,9 +156,13 @@ async function serve(): Promise<never> {
   if (!existsSync(node) || !existsSync(host)) throw new Error("packaged AliasMode MCP runtime is incomplete");
   const code = await runProcess(node, [host], childEnvironment({
     ALIASMODE_APP_VERSION: VERSION,
-    ALIASMODE_DESKTOP_EXE: desktopExecutable(),
+    ...(managedBuild ? {
+      ALIASMODE_PORTABLE_RUN: process.env.ALIASMODE_PORTABLE_RUN,
+      ALIASMODE_PORTABLE_DATA: process.env.ALIASMODE_PORTABLE_DATA,
+      ALIASMODE_PORTABLE_APP: process.env.ALIASMODE_PORTABLE_APP,
+    } : {}),
     // Portable fork: the host must discover the same desktop as its launcher.
-    ...(process.env.ALIASMODE_PORTABLE === "1" && process.env.ALIASMODE_RUNTIME_DESCRIPTOR
+    ...(portableBuild && process.env.ALIASMODE_RUNTIME_DESCRIPTOR
       ? { ALIASMODE_RUNTIME_DESCRIPTOR: process.env.ALIASMODE_RUNTIME_DESCRIPTOR } : {}),
   }));
   process.exit(code);

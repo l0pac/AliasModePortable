@@ -13,6 +13,7 @@ const MARKER: &str = include_str!("../../portable/managed-marker.json");
 const GUI: &str = "aliasmode.exe";
 const MCP: &str = "aliasmode-mcp.exe";
 const SIDECAR: &str = "aliasmode-sidecar.exe";
+const NODE: &str = "playwright/node/node.exe";
 
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
@@ -163,13 +164,44 @@ fn active(root: &Path) -> io::Result<PathBuf> {
     }
     for name in [
         "firefox/aliasmode.exe",
-        "playwright/node/node.exe",
+        NODE,
         "playwright/agent/mcp-host.mjs",
         "playwright/agent/managed-host.mjs",
+        "playwright/agent/managed-host.node",
     ] {
         single_file(&app.join(name))?;
     }
     Ok(pair)
+}
+
+// Inspect parents from the drive down *before* asking Windows for the long,
+// on-disk spelling. Never canonicalize through a junction or file link.
+fn physical_exe(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    supported_volume(path)?;
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        plain(dir, true)?;
+    }
+    single_file(path)?;
+    let physical = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let dos = physical
+            .to_str()
+            .and_then(|p| p.strip_prefix(r"\\?\"))
+            .ok_or_else(|| io::Error::other("Invalid portable executable path"))?;
+        let physical = PathBuf::from(dos);
+        supported_volume(&physical)?;
+        return Ok(physical);
+    }
+    #[cfg(not(windows))]
+    Ok(physical)
 }
 
 pub struct Session {
@@ -188,17 +220,20 @@ impl Session {
         Self::open(name, true)
     }
 
+    pub fn node_host() -> io::Result<Self> {
+        Self::internal(NODE)
+    }
+
     fn open(name: &str, internal: bool) -> io::Result<Self> {
-        let exe = env::current_exe()?;
+        let exe = physical_exe(&env::current_exe()?)?;
         let root = exe
             .ancestors()
-            .nth(if internal { 4 } else { 1 })
+            .nth(if internal {
+                3 + Path::new(name).components().count()
+            } else {
+                1
+            })
             .ok_or_else(|| io::Error::other("Missing portable root"))?;
-        #[cfg(windows)]
-        supported_volume(root)?;
-        for dir in root.ancestors() {
-            plain(dir, true)?;
-        }
         let _gate = shared(&root.join("gate.lock"))?;
         let session = shared(&root.join("session.lock"))?;
         let pair = active(root)?;
@@ -208,8 +243,10 @@ impl Session {
         } else {
             root.join(name)
         };
-        require(exe == expected, "Inactive or misplaced portable executable")?;
-        single_file(&exe)?;
+        require(
+            exe == physical_exe(&expected)?,
+            "Inactive or misplaced portable executable",
+        )?;
         let data = pair.join("data");
         // Bun 1.2 on Windows can lose non-ASCII inherited environment values.
         let app_hex = hex::encode(app.as_os_str().as_encoded_bytes());
@@ -218,7 +255,7 @@ impl Session {
         let expected_data = env::var_os("ALIASMODE_PORTABLE_DATA");
         let expected_app = env::var_os("ALIASMODE_PORTABLE_APP");
         match (run, expected_data, expected_app) {
-            (None, None, None) => {
+            (None, None, None) if name != NODE => {
                 env::set_var(
                     "ALIASMODE_PORTABLE_RUN",
                     hex::encode(rand::random::<[u8; 16]>()),
@@ -256,6 +293,24 @@ impl Session {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn physical_image_uses_disk_spelling_and_refuses_hardlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("AliasModePortable.exe");
+        fs::write(&file, []).unwrap();
+        let other_case = PathBuf::from(file.to_str().unwrap().to_ascii_lowercase());
+        assert_eq!(
+            physical_exe(&other_case).unwrap(),
+            physical_exe(&file).unwrap()
+        );
+        assert_eq!(
+            physical_exe(&other_case).unwrap().file_name().unwrap(),
+            "AliasModePortable.exe"
+        );
+        fs::hard_link(&file, tmp.path().join("aliasmode-cli.exe")).unwrap();
+        assert!(physical_exe(&other_case).is_err());
+    }
 
     #[test]
     fn gate_and_session_have_separate_lifetimes() {

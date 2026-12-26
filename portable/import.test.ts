@@ -99,7 +99,12 @@ test("managed import never excludes a different process by name, PID or path alo
   mkdirSync(data);
   const parent = { pid: process.ppid, executablePath: join(pkg, "aliasmode-cli.exe"),
     commandLine: 'portable-import --from "' + source + '"' };
+  writeFileSync(parent.executablePath, "");
+  const alias = pkg + "-link";
+  symlinkSync(pkg, alias, process.platform === "win32" ? "junction" : "dir");
+  if (process.platform === "win32") parent.executablePath = parent.executablePath.toUpperCase().replace(/^C:/, "c:");
   for (const other of [
+    { ...parent, executablePath: join(alias, "aliasmode-cli.exe") },
     { ...parent, pid: process.pid + 1000000 },
     { ...parent, executablePath: join(pkg, "other", "aliasmode-cli.exe") },
     { ...parent, executablePathExact: false },

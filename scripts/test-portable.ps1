@@ -43,7 +43,7 @@ Write-Output "Test directory $base"
 robocopy $packagePath $out /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -gt 7) { throw 'Cannot copy package' }
 $active = Get-TestPair $out
-$sidecar = if ($Managed) { "$out\aliasmode-cli.exe" } else { "$out\app\aliasmode-sidecar.exe" }
+$sidecar = if ($Managed) { Join-Path $out.ToLowerInvariant() 'ALIASMODE-CLI.EXE' } else { "$out\app\aliasmode-sidecar.exe" }
 if (!$Managed) { New-Item -ItemType Directory -Path "$active\data" | Out-Null }
 $pointer | ConvertTo-Json | Set-Content -LiteralPath "$active\data\storage-location.json" -Encoding utf8NoBOM
 $pointerHash = (Get-FileHash -LiteralPath "$active\data\storage-location.json").Hash
@@ -109,36 +109,99 @@ public static class PortableSmoke {
  }
 }
 '@
-function Test-ManagedMcp([string]$root,[string]$active) {
+function Test-ManagedMcp([string]$root,[string]$active,[switch]$DirectNode) {
   foreach ($exe in "$root\AliasModePortable.exe","$active\app\aliasmode.exe") {
     $bytes = [IO.File]::ReadAllBytes($exe)
     $pe = [BitConverter]::ToInt32($bytes,60)
     if ([BitConverter]::ToUInt16($bytes,$pe+92) -ne 2) { throw 'Expected GUI subsystem' }
   }
-  $start = [Diagnostics.ProcessStartInfo]::new("$root\aliasmode-mcp.exe")
-  $start.ArgumentList.Add('serve')
+  if ($DirectNode) {
+    $start = [Diagnostics.ProcessStartInfo]::new("$active\app\playwright\node\node.exe")
+    # Run only the shipped guard, so eager MCP discovery cannot start a second
+    # lock holder and mask a missing handle in Node.
+    $start.ArgumentList.Add('--input-type=module')
+    $start.ArgumentList.Add('--eval')
+    $start.ArgumentList.Add('import {pathToFileURL} from "node:url"; await import(new URL("managed-host.mjs", pathToFileURL(process.argv[1]))); process.stdin.resume(); console.log("admitted")')
+    $start.ArgumentList.Add("$active\app\playwright\agent\mcp-host.mjs")
+    $start.Environment['ALIASMODE_PORTABLE_RUN'] = 'a' * 32
+    foreach ($dir in 'app','data') {
+      $start.Environment["ALIASMODE_PORTABLE_$($dir.ToUpperInvariant())"] = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes("$active\$dir")).ToLowerInvariant()
+    }
+  } else {
+    $start = [Diagnostics.ProcessStartInfo]::new("$root\ALIASMODE-MCP.EXE")
+    $start.ArgumentList.Add('serve')
+  }
   $start.CreateNoWindow = $true
   $start.UseShellExecute = $false
   $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+  if ($DirectNode) {
+    foreach ($file in 'gate.lock','session.lock','access.lock') {
+      $lock = [IO.File]::Open("$root\$file",'Open','Read','None')
+      try {
+        $blocked = [Diagnostics.Process]::Start($start)
+        $blocked.StandardInput.Close()
+        if (!$blocked.WaitForExit(10000) -or $blocked.ExitCode -ne 1) { throw "Node accepted exclusive $file" }
+      } finally { $lock.Dispose() }
+    }
+  }
   $server = [Diagnostics.Process]::Start($start)
   try {
-    $request = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}'
-    $server.StandardInput.WriteLine($request)
-    $reply = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(20)).Result | ConvertFrom-Json
-    if ($reply.id -ne 1 -or !$reply.result.serverInfo) { throw 'MCP handshake failed' }
-    try {
-      ([IO.File]::Open("$root\session.lock",'Open','Read','None')).Dispose()
-      throw 'MCP did not hold session.lock'
-    } catch [IO.IOException] {
-      if (($_.Exception.HResult -band 65535) -ne 32) { throw }
+    if ($DirectNode) {
+      if ($server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).Result -ne 'admitted') { throw 'Node guard failed' }
+    } else {
+      $request = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}'
+      $server.StandardInput.WriteLine($request)
+      $reply = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(20)).Result | ConvertFrom-Json
+      if ($reply.id -ne 1 -or !$reply.result.serverInfo) { throw 'MCP handshake failed' }
+    }
+    foreach ($file in 'session.lock','access.lock') {
+      foreach ($access in 'Read','Write','Rename') {
+        try {
+          if ($access -eq 'Rename') { [IO.File]::Move("$root\$file","$root\$file.moved") }
+          elseif ($access -eq 'Write') { ([IO.File]::Open("$root\$file",'Open','Write','ReadWrite,Delete')).Dispose() }
+          else { ([IO.File]::Open("$root\$file",'Open','Read','None')).Dispose() }
+          throw "MCP allowed $access on $file"
+        } catch [IO.IOException] {
+          if (($_.Exception.HResult -band 65535) -ne 32) { throw }
+        }
+      }
+    }
+    if (!$DirectNode) {
+      $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($server.Id) AND Name = 'aliasmode-sidecar.exe'"
+      if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong MCP sidecar' }
+      $node = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($worker.ProcessId) AND Name = 'node.exe'"
+      if ($node.ExecutablePath -ne "$active\app\playwright\node\node.exe") { throw 'Wrong MCP host' }
+      $server.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+      $server.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aliasmode_profiles_list","arguments":{}}}')
+      $response = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(60)).Result | ConvertFrom-Json
+      $launcher = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($node.ProcessId) AND Name = 'AliasModePortable.exe'"
+      if ($launcher.ExecutablePath -ne "$root\AliasModePortable.exe" -or $launcher.CommandLine -notmatch '--background') { throw 'Missing root launcher' }
+      $startResult = Get-Process -Id $launcher.ProcessId
+      # Retain the process handle so Get-Process can report the exit code after shutdown.
+      $null = $startResult.Handle
+      Write-Host "MCP PID $($server.Id) -> sidecar $($worker.ProcessId) -> Node $($node.ProcessId) -> launcher $($launcher.ProcessId)"
+      if ($response.id -ne 2 -or !$response.result -or $response.result.isError) { throw 'MCP tool failed' }
     }
   } finally {
     $server.StandardInput.Close()
     if (!$server.WaitForExit(15000) -or $server.ExitCode) { throw "MCP PID $($server.Id) did not exit cleanly" }
   }
-  "PASS - both GUI subsystems, MCP stdio handshake and shutdown PID $($server.Id)"
+  Write-Host "PASS - locks and shutdown PID $($server.Id), standalone Node guard = $DirectNode"
+  if (!$DirectNode) { return $startResult }
+  foreach ($file in 'session.lock','access.lock') { ([IO.File]::Open("$root\$file",'Open','Read','None')).Dispose() }
 }
 function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[string]$version) {
+  $link = Join-Path $base 'junction'
+  New-Item -ItemType Junction -Path $link -Target $root | Out-Null
+  try {
+    & "$link\aliasmode-cli.exe" list 2>$null
+    if ($LASTEXITCODE -ne 1) { throw 'Launcher followed junction' }
+    & "$link\$pair\app\aliasmode-sidecar.exe" __mcp version 2>$null
+    if ($LASTEXITCODE -ne 1 -or (Get-ChildItem "$active\data" -Force)) { throw 'Sidecar followed junction' }
+    'PASS - root and direct sidecar rejected junction before initialization'
+  } finally {
+    if ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') { [IO.Directory]::Delete($link) }
+  }
   $inactive = Join-Path "$root\sets" ([guid]::NewGuid().ToString('N'))
   robocopy $active $inactive /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
   if ($LASTEXITCODE -gt 7) { throw 'Cannot create inactive copy' }
@@ -237,13 +300,15 @@ function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[str
 }
 function Test-PortableDesktop([string]$root,[bool]$create) {
   $active = Get-TestPair $root
-  $exe = if ($Managed) { "$root\AliasModePortable.exe" } else { "$active\app\aliasmode.exe" }
+  $exe = if ($Managed) { "$root\aliasmodeportable.exe".ToLowerInvariant() } else { "$active\app\aliasmode.exe" }
   $helper = if ($Managed) { "$root\aliasmode-mcp.exe" } else { "$active\app\aliasmode-mcp.exe" }
   $marker=Join-Path $active 'data\agent-runtime.json'
   if (Test-Path $marker) { throw 'Stale descriptor' }
   if (Get-NetTCPConnection -LocalPort 50401 -State Listen -ErrorAction SilentlyContinue) { throw 'Portable port occupied' }
   $stderr = Join-Path $logs ("desktop-" + [guid]::NewGuid().ToString('N') + ".log")
-  $proc=Start-Process -FilePath $exe -ArgumentList '--background' -WorkingDirectory $base -WindowStyle Hidden -PassThru -RedirectStandardError $stderr
+  $proc = if ($Managed -and $create) { Test-ManagedMcp $root $active } else {
+    Start-Process -FilePath $exe -ArgumentList '--background' -WorkingDirectory $base -WindowStyle Hidden -PassThru -RedirectStandardError $stderr
+  }
   $desktop = $proc
   $gate = $null
   try {
@@ -266,8 +331,6 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
     }
     Test-PortableStorage $active $r
     if($create){
-      # The stdio host can start the desktop on demand. Use our verified live instance.
-      if ($Managed) { Test-ManagedMcp $root $active }
       $result= & $helper profiles create --name PortableFixture
       if($LASTEXITCODE -ne 0){throw 'fixture creation failed'}
     }
@@ -305,6 +368,24 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
 }
 Set-Content -LiteralPath "$active\data\config.json" -Value '{"version":1,"mode":"local","localAnalytics":false}' -Encoding utf8NoBOM
 Set-Content -LiteralPath "$active\data\tray.json" -Value '{"version":1,"closeToTray":false}' -Encoding utf8NoBOM
+if ($Managed) {
+  # Exercise the two secondary Bun commands without a cloud connection or
+  # opening the interactive import dialog. Never probe a real legacy source.
+  $oldTemp = $env:TEMP,$env:TMP,$env:TMPDIR
+  Push-Location "$active\data"
+  try {
+    $env:TEMP = $env:TMP = $env:TMPDIR = 'tmp'
+    if ((Resolve-Path $env:TEMP).Path -cne "$active\data\tmp") { throw 'Unexpected secondary TEMP' }
+    $result = & "$active\app\aliasmode-sidecar.exe" __import-cloakpit --state-root "$active\data" --source "$base\missing-source"
+    if ($LASTEXITCODE -ne 1 -or ($result | ConvertFrom-Json).message -notmatch 'No profiles.sqlite') { throw 'Import sidecar did not reach isolated source' }
+    & "$active\app\aliasmode-mcp.exe" version
+    if ($LASTEXITCODE) { throw 'Secondary MCP failed' }
+    'PASS - import and MCP with relative TEMP in Cyrillic data path'
+  } finally {
+    $env:TEMP,$env:TMP,$env:TMPDIR = $oldTemp
+    Pop-Location
+  }
+}
 Test-PortableDesktop $out $true
 # Repeat with only the on-disk pointer so environment precedence cannot mask it.
 $env:ALIASMODE_DEFAULT_DATA_DIR = $null
@@ -313,6 +394,7 @@ $env:ALIASMODE_RUNTIMES_DIR = $null
 $moved=Join-Path $base 'Перенос 2'
 Move-Item -LiteralPath $out -Destination $moved
 $active = Get-TestPair $moved
+if ($Managed) { Test-ManagedMcp $moved $active -DirectNode }
 Test-PortableDesktop $moved $false
 if ((Get-FileHash -LiteralPath "$active\data\storage-location.json").Hash -ne $pointerHash) {
   throw 'Storage pointer was modified'
@@ -339,7 +421,7 @@ $importer = "$active\app\aliasmode-sidecar.exe"
 if ($Managed) {
   New-Item -ItemType Directory -Path "$active\data" | Out-Null
   Test-ManagedRefusals $moved $active $source $version
-  $importer = "$moved\aliasmode-cli.exe"
+  $importer = Join-Path $moved.ToLowerInvariant() 'ALIASMODE-CLI.EXE'
 }
 & $importer portable-import --from $source --version $version
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before) { throw 'Offline import failed' }
