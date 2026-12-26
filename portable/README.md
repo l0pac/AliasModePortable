@@ -1,5 +1,13 @@
 # Windows portable development build
 
+Для владельца тестовой beta.81: не запускайте копию из эталона и не распаковывайте ее поверх существующей установки.
+Скопируйте всю чистую папку отдельно и запускайте `app\aliasmode.exe`.
+Проверяйте ее на вымышленном профиле; системный WebView2 должен быть установлен.
+Повторный вход может потребоваться, автоматические обновления отключены.
+Для перемещения полностью закройте все процессы этой копии; храните `data`, `app` и маркер вместе.
+Импортируйте данные до первого запуска отдельной копии и только из закрытой совместимой базы Local.
+Пока не используйте рабочие данные.
+
 This fork adds a separate Windows x64 build. It has no installer. Close all of its processes before copying the entire folder. Start `app\aliasmode.exe` in the copy. A new copy without data starts empty. Never unpack the application over an existing installation or mix databases.
 
 | Location | Role |

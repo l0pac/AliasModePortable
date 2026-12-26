@@ -657,7 +657,11 @@ pub fn run() {
         .setup(move |app| {
             let default_data_dir = resolve_data_dir(app.handle()).map_err(boxed)?;
             #[cfg(feature = "portable")]
-            let (data_dir, runtimes_dir, storage_warning): (PathBuf, Option<PathBuf>, Option<String>) = {
+            let (data_dir, runtimes_dir, storage_warning): (
+                PathBuf,
+                Option<PathBuf>,
+                Option<String>,
+            ) = {
                 app.manage(data_dir::lock(&default_data_dir)?);
                 (default_data_dir.clone(), None, None)
             };
