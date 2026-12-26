@@ -1,7 +1,7 @@
 // Explicit Windows integration test. There is deliberately no command or package parameter.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, rmSync, statfsSync } from "node:fs";
+import { mkdirSync, readdirSync, rmdirSync, statfsSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeProfileId } from "../../profile-id";
 import { copyTree, treeHash, walk } from "./build-tree";
@@ -21,6 +21,39 @@ const name = "PortableFixture";
 const group = "Recovery";
 const temp = "C:\\temp";
 const pass = () => {};
+
+function disposable() {
+  localDirectory(temp);
+  const token = id().slice(0, 16);
+  const root = join(temp, "am-" + token);
+  mkdirSync(root);
+  return { root, token, running: false };
+}
+
+function removeDisposable({ root, token, running }: ReturnType<typeof disposable>) {
+  requireLab(!running, "SHUTDOWN_UNCONFIRMED_" + root);
+  requireLab(/^[a-f0-9]{16}$/.test(token) && root === join(temp, "am-" + token), "UNSAFE_PATH");
+  localDirectory(root);
+  // walk checks every component, including links, before descending. Reverse
+  // its preorder only after the entire tree has passed validation.
+  const plan: [string, boolean][] = [];
+  walk(root, (name, dir) => plan.push([join(root, name), dir]));
+  for (const [path, dir] of plan.reverse()) {
+    if (dir) rmdirSync(path);
+    else unlinkSync(path);
+  }
+  rmdirSync(root);
+}
+
+// Keep the first failure (including its stack) even if a later check or cleanup fails.
+function finish(errors: unknown[], ...steps: (() => void)[]) {
+  for (const step of steps) {
+    try { step(); }
+    catch (error) { errors.push(error); }
+  }
+  for (const error of errors.slice(1)) console.error("Secondary failure", error);
+  if (errors.length) throw errors[0];
+}
 
 function resource(version: number) {
   const sha256 = builds.get(version);
@@ -90,7 +123,9 @@ async function desktop(run: string, version: number, status: { running: boolean 
   requireLab(!exists(marker) && !listeners(50401).length, "PORT_BUSY");
   const child = Bun.spawn([join(app, "aliasmode.exe"), "--background"], { ...options, stdout: "ignore" });
   status.running = true;
-  let waitSidecar;
+  const errors: unknown[] = [];
+  let waitSidecar: (() => void) | undefined;
+  let profileId: string;
   try {
     const deadline = Date.now() + 45000;
     while (!exists(marker) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(200);
@@ -118,19 +153,22 @@ async function desktop(run: string, version: number, status: { running: boolean 
     }
     plain(join(data, "webview"), true);
     plain(join(data, "webview/EBWebView"), true);
-    const profileId = existing ?? (await mcp("create")).id;
+    profileId = existing ?? (await mcp("create")).id;
     requireLab(isSafeProfileId(profileId), "PROFILE_ID");
     const { profiles } = await mcp("list");
     requireLab(profiles.length === 1 && profiles[0].id === profileId && profiles[0].name === name &&
       profiles[0].group === group && profiles[0].running === false, "MCP_PROFILE");
-    return profileId;
-  } finally {
-    try { await closeDesktop(child); }
-    finally { waitSidecar?.(); }
-    requireLab(!exists(marker) && !listeners(50401).length, "UNCLEAN_EXIT");
+  } catch (error) { errors.push(error); }
+  let closed = false;
+  try { await closeDesktop(child); closed = true; }
+  catch (error) { errors.push(error); }
+  finish(errors, () => {
+    waitSidecar?.();
+    requireLab(closed && waitSidecar && !exists(marker) && !listeners(50401).length, "UNCLEAN_EXIT");
     status.running = false;
     console.log("Closed beta." + version, child.pid);
-  }
+  });
+  return profileId!;
 }
 
 async function exercise(root: string, status: { running: boolean }) {
@@ -240,6 +278,34 @@ async function exercise(root: string, status: { running: boolean }) {
   console.log("Restored 80 and archived 81", original.seal, migrated.seal);
 }
 
+test("disposable cleanup refuses another root, unconfirmed shutdown and nested junctions before deletion", () => {
+  const owned = disposable();
+  const other = disposable();
+  const witness = join(other.root, "witness");
+  const folder = join(owned.root, "node_modules/@scope/package/EBWebView/Default/Code Cache/js/index-dir/sub");
+  const early = join(owned.root, "a file");
+  const link = join(folder, "redirect");
+  const errors: unknown[] = [];
+  try {
+    create(witness, "outside");
+    create(early, "inside");
+    mkdirSync(folder, { recursive: true });
+    expect(() => removeDisposable({ ...owned, root: other.root })).toThrow("UNSAFE_PATH");
+    expect(() => removeDisposable({ ...owned, running: true })).toThrow("SHUTDOWN_UNCONFIRMED");
+    const deep = join(owned.root, "d/".repeat(65));
+    mkdirSync(deep, { recursive: true });
+    try { expect(() => removeDisposable(owned)).toThrow("UNSAFE_PATH"); }
+    finally { rmdirSync(deep); }
+    symlinkSync(other.root, link, "junction");
+    try {
+      expect(() => removeDisposable(owned)).toThrow("UNSAFE_PATH");
+      expect(read(early).toString()).toBe("inside");
+      expect(read(witness).toString()).toBe("outside");
+    } finally { rmdirSync(link); }
+  } catch (error) { errors.push(error); }
+  finish(errors, () => removeDisposable(owned), () => removeDisposable(other));
+});
+
 test("complete Portable desktops transfer Local via 80 -> 81 -> 80 and archive 81", async () => {
   requireLab(Bun.version === "1.2.21", "BUN_VERSION");
   localDirectory(temp);
@@ -248,9 +314,9 @@ test("complete Portable desktops transfer Local via 80 -> 81 -> 80 and archive 8
   requireLab(disk.bavail * disk.bsize >= 4 * 1024 ** 3, "NO_SPACE");
   requireLab(!listeners(50401).length, "PORT_BUSY");
   verifySources();
-  const root = join(temp, "am-" + id().slice(0, 16));
-  mkdirSync(root);
-  const status = { running: false };
+  const status = disposable();
+  const { root } = status;
+  const errors: unknown[] = [];
   console.log("Disposable root", root);
   try {
     for (const sub of ["sets", "staging", "archives"]) mkdirSync(join(root, sub));
@@ -258,12 +324,6 @@ test("complete Portable desktops transfer Local via 80 -> 81 -> 80 and archive 8
     const release = lock(join(root, "exclusive"));
     try { await exercise(root, status); }
     finally { release(); }
-  } finally {
-    try { verifySources(); }
-    finally {
-      requireLab(!status.running, "SHUTDOWN_UNCONFIRMED_" + root);
-      walk(root, pass);
-      rmSync(root, { recursive: true });
-    }
-  }
+  } catch (error) { errors.push(error); }
+  finish(errors, verifySources, () => removeDisposable(status));
 }, 900000);

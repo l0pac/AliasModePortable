@@ -4,9 +4,11 @@ import {
   symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { treeHash } from "./build-tree";
 import { id, load, pairPath, pointer, save } from "./journal";
 import { execute } from "./lab";
 import { inspect } from "./pair";
+import { operationPaths } from "./transaction";
 import { labRoot, lock, removeTree } from "./windows";
 
 const names: string[] = [];
@@ -76,6 +78,70 @@ test.each([...before, ...after])("process loss at %s and a fresh launcher", asyn
   expect(JSON.parse(launch.out).version).toBe(version);
   consistent(root, version);
 });
+
+// Include empty directories and all file bytes, even partial copies and temp
+// files. Only the diagnostic log may change while admission is refused.
+async function busyRecovery(name: string, root: string, files: string[]) {
+  const contents = () => treeHash(root, readdirSync(root).filter(entry => entry !== "events.log"));
+  const before = contents();
+  for (const file of files) {
+    const phases: string[] = [];
+    const close = lock(file);
+    try {
+      await expect(execute(name, "launch", { cut: phase => phases.push(phase) })).rejects.toThrow("FILE_BUSY");
+      expect(phases).toEqual(["gate"]);
+    } finally { close(); }
+    expect(contents()).toBe(before);
+  }
+}
+
+test.each(["partial-copy", "partial-stage", "committed-flushed", "cleaning-flushed"])(
+  "locked update recovery at %s leaves all files intact until retry", async phase => {
+    const { root, name } = await fresh();
+    await execute(name, "update", { version: 2 });
+    await execute(name, "edit");
+    const initial = load(root);
+    crash(name, phase, "update", "3");
+    const state = load(root);
+    const tx = state.tx!;
+    const { old, previous, copy, stage, target } = operationPaths(root, state, tx);
+    const files = [join(old, "data/demo.sqlite"), join(previous!, "data/note.txt"), join(copy, "app/fixture.js")];
+    if (phase === "partial-stage") files.push(join(stage, "app/resource.txt"));
+    if (phase.endsWith("-flushed")) {
+      files.push(join(target, "data/demo.sqlite"), join(root, "journal.json"), join(root, "current.json"));
+      for (const file of ["current.json.tmp", "note.tmp"]) writeFileSync(join(root, file), "leftover");
+      files.push(...["journal.json.tmp", "current.json.tmp", "note.tmp"].map(file => join(root, file)));
+    }
+    await busyRecovery(name, root, files);
+    await execute(name, "launch");
+    consistent(root, tx.success ? 3 : 2, "synthetic-1");
+    if (tx.success) {
+      expect(load(root).active.key).toBe(tx.target);
+      expect(load(root).undo?.seal).toBe(tx.originalSeal);
+    } else expect(load(root)).toEqual(initial);
+    expect(readdirSync(root).filter(file => file.endsWith(".tmp"))).toEqual([]);
+  }, 15000);
+
+test.each(["committed", "archived"])("rollback recovery at %s probes only its own archive and snapshots", async phase => {
+  const { root, name } = await fresh();
+  await execute(name, "update", { version: 2 });
+  await execute(name, "edit");
+  crash(name, phase, "rollback", "--confirm");
+  const state = load(root);
+  const { old, previous, copy, archive, target } = operationPaths(root, state, state.tx!);
+  if (phase === "archived") unlinkSync(join(old, "app/fixture.js")); // interrupted retirement
+  await busyRecovery(name, root, [old, previous!, phase === "archived" ? archive : copy, target]
+    .map(dir => join(dir, "data/note.txt")));
+  const unrelated = join(root, "archives", id());
+  mkdirSync(unrelated);
+  writeFileSync(join(unrelated, "held"), "unrelated");
+  const release = lock(join(unrelated, "held"));
+  try { await execute(name, "launch"); }
+  finally { release(); }
+  consistent(root, 1);
+  expect(inspect(archive, 2).seal).toBe(state.tx!.originalSeal);
+  expect(load(root).undo).toBeNull();
+}, 15000);
 
 test("repeated loss during pre-commit recovery preserves current and previous snapshot", async () => {
   const { root, name } = await fresh();

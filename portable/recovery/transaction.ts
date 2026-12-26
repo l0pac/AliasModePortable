@@ -13,7 +13,9 @@ export interface PairOps {
   check(root: string, relative: string, version: number): Promise<string>;
 }
 
-const paths = (root: string, tx: Operation) => ({
+export const operationPaths = (root: string, { active, undo }: Journal, tx: Operation) => ({
+  old: join(root, pairPath(active.key)),
+  previous: undo && join(root, pairPath(undo.key)),
   stage: join(root, "staging", tx.target),
   target: join(root, pairPath(tx.target)),
   copy: join(root, tx.kind === "update" ? "sets" : "staging", tx.copy),
@@ -64,8 +66,7 @@ export function recover(root: string, ops: PairOps, cut: Cut) {
     }
     return state;
   }
-  const { stage, target, copy, archive } = paths(root, tx);
-  const old = join(root, pairPath(active.key));
+  const { old, previous, stage, target, copy, archive } = operationPaths(root, state, tx);
   if (!tx.success) {
     requireLab(ops.inspect(old, active.version).seal === tx.originalSeal, "ORIGINAL");
     tx.phase = "reverting";
@@ -97,7 +98,7 @@ export function recover(root: string, ops: PairOps, cut: Cut) {
     }
     removeTree(old);
     cut("retired");
-    if (undo) removeTree(join(root, pairPath(undo.key)));
+    if (previous) removeTree(previous);
     state.active = { key: tx.target, version, database: verified.database, run: tx.success.run };
     state.undo = tx.kind === "update" ? { key: tx.copy, version: active.version, seal: tx.originalSeal } : null;
   }
@@ -114,7 +115,7 @@ export async function change(root: string, ops: PairOps, kind: Operation["kind"]
   const tx: Operation = {
     kind, target: id(), copy: id(), originalSeal: original.seal, phase: "copying", success: null,
   };
-  const { stage, target, copy, archive } = paths(root, tx);
+  const { old, previous, stage, target, copy, archive } = operationPaths(root, state, tx);
   requireLab(![stage, target, copy, archive].some(exists), "COLLISION");
   state.tx = tx;
   function phase(next: Operation["phase"]) {
@@ -122,13 +123,13 @@ export async function change(root: string, ops: PairOps, kind: Operation["kind"]
     save(root, state, cut);
   }
   phase("copying");
-  ops.snapshot(join(root, pairPath(active.key)), copy, active.version, original.seal, () => cut("partial-copy"));
+  ops.snapshot(old, copy, active.version, original.seal, () => cut("partial-copy"));
   phase("staging");
   const version = kind === "update" ? active.version + 1 : undo!.version;
   if (kind === "update") {
     await ops.stage(root, copy, tx.target, version, () => cut("partial-stage"), () => phase("migrating"));
   } else {
-    ops.snapshot(join(root, pairPath(undo!.key)), stage, version, undo!.seal, () => cut("partial-stage"));
+    ops.snapshot(previous!, stage, version, undo!.seal, () => cut("partial-stage"));
   }
   const candidate = ops.inspect(stage, version);
   phase("publishing");

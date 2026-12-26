@@ -111,10 +111,10 @@ export function lock(file: string, code = "BUSY") {
   return close;
 }
 
-// Validate the whole tree first. Never pass a possibly redirected subtree to recursive rm.
-export function removeTree(root: string) {
-  if (!exists(root)) return;
-  const pending: (() => void)[] = [];
+// A crash can leave any subset of a lab tree. Check every existing entry
+// without relying on a complete inventory or following a redirected directory.
+export function checkedTree(root: string) {
+  const pending: [string, boolean][] = [];
   function visit(path: string, depth: number) {
     requireLab(depth <= 8, "UNSAFE_PATH");
     plain(path, true);
@@ -124,11 +124,19 @@ export function removeTree(root: string) {
       if (entry.isDirectory()) visit(child, depth + 1);
       else {
         plain(child, false);
-        pending.push(() => unlinkSync(child));
+        pending.push([child, false]);
       }
     }
-    pending.push(() => rmdirSync(path));
+    pending.push([path, true]);
   }
-  visit(root, 0);
-  for (const remove of pending) remove();
+  if (exists(root)) visit(root, 0);
+  return pending;
+}
+
+// Validate the whole tree first. Never pass a possibly redirected subtree to recursive rm.
+export function removeTree(root: string) {
+  for (const [path, dir] of checkedTree(root)) {
+    if (dir) rmdirSync(path);
+    else unlinkSync(path);
+  }
 }

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { id, load, pairPath, pointer, save, type Cut } from "./journal";
 import { buildPackage, inspect, marker, runFixture, seed, snapshot, stageUpdate,
   stopped, verifyPackage, type Fault } from "./pair";
-import { change, recover, verifyActive, type PairOps } from "./transaction";
-import { create, exists, labRoot, lock, move, plain, read, reason, removeTree,
+import { change, operationPaths, recover, verifyActive, type PairOps } from "./transaction";
+import { checkedTree, create, exists, labRoot, lock, move, plain, read, reason, removeTree,
   requireLab, tryLock } from "./windows";
 
 const folders = ["sets", "archives", "staging", "packages", "roaming", "local"];
@@ -52,6 +52,25 @@ function log(root: string, event: string) {
   } catch { /* Diagnostics are not transaction state. */ }
 }
 
+function checkStopped(root: string, initial: ReturnType<typeof load>) {
+  const { tx } = initial;
+  if (!tx) stopped(join(root, pairPath(initial.active.key)));
+  else {
+    const { old, previous, stage, target, copy, archive } = operationPaths(root, initial, tx);
+    const trees = [old, previous, stage, target, copy];
+    if (tx.kind === "rollback" && tx.success) trees.push(archive);
+    for (const tree of trees) {
+      if (!tree) continue;
+      for (const [path, dir] of checkedTree(tree)) if (!dir) lock(path, "FILE_BUSY")();
+    }
+    const current = join(root, "current.json");
+    if (exists(current)) lock(current, "FILE_BUSY")();
+  }
+  const leftovers = temporary.map(file => join(root, file)).filter(exists);
+  for (const file of leftovers) lock(file, "FILE_BUSY")();
+  return leftovers;
+}
+
 function preflight(root: string, fault?: Fault) {
   // Upper bound: five files capped at 1 MiB per pair, two full pairs,
   // one migration result plus metadata, allocation overhead and 64 MiB reserve.
@@ -90,6 +109,8 @@ export async function execute(name: string, command: Command, options: Options =
   try {
     validateRoot(root);
     cut("gate");
+    // A non-sharing handle would otherwise make load fail as a generic I/O error.
+    lock(join(root, "journal.json"), "FILE_BUSY")();
     const initial = load(root);
     if (!initial.tx && command === "update") {
       requireLab(options.version === initial.active.version + 1, "VERSION");
@@ -102,11 +123,14 @@ export async function execute(name: string, command: Command, options: Options =
       requireLab(Date.now() < deadline, "SESSION_BUSY");
       await Bun.sleep(20);
     } while (true);
-    if (!initial.tx) stopped(join(root, pairPath(initial.active.key)));
+    const leftovers = checkStopped(root, initial);
     cut("stopped");
     release = lock(join(root, "exclusive"));
     cut("exclusive");
-    for (const file of temporary) if (exists(join(root, file))) unlinkSync(join(root, file));
+    for (const file of leftovers) {
+      plain(file, false);
+      unlinkSync(file);
+    }
     if (initial.tx) log(root, initial.tx.success ? "RESUME_CLEANUP" : "RESUME_ROLLBACK");
     let state = recover(root, ops, cut);
     verifyActive(root, state, ops);
