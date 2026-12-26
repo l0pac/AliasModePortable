@@ -35,10 +35,10 @@ import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProxySpec } from
 import { cookiesForEngine } from "./parse.ts";
 import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, profileGeolocation, type ExitLocation, type ProfileGeolocation } from "./geoip.ts";
-import { localeAfterProxyExit } from "./profile-locale.ts";
+import { canonicalTimezone, localeAfterProxyExit } from "./profile-locale.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
-import { isFirefoxAddonId } from "./extensions.ts";
+import { extensionNeedsDeveloperMode, isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort, closedLoopbackPorts } from "./ports.ts";
 import {
   chromiumHasExitSwitches, chromiumMediaArgs, DEFAULT_WINDOW_HEIGHT_SCALE, DEFAULT_WINDOW_WIDTH_SCALE, deriveFingerprintFlags, isMobileUserAgent, launchWindowSize,
@@ -291,6 +291,8 @@ const PREFLIGHT_GUIDANCE = {
     "or delete the Local State file in the profile's folder to open it here and log in again.",
 } as const;
 
+const CANCELLED_START_GRACE_MS = 10_000;
+
 type PreflightReason = keyof typeof PREFLIGHT_GUIDANCE;
 
 /** A refusal inside start() whose reason the user sees; start() turns it into a BrowserLaunchError. */
@@ -310,6 +312,35 @@ export class BrowserLaunchError extends Error {
 
   get guidance(): string | undefined {
     return this.failure === "preflight" && this.preflightReason ? PREFLIGHT_GUIDANCE[this.preflightReason] : undefined;
+  }
+}
+
+/** The profile was closed before its browser finished opening. */
+export class LaunchCancelled extends Error {
+  override readonly name = "LaunchCancelled";
+  constructor() { super("The browser was closed while it was opening."); }
+}
+
+/** Lets a close end an open in progress instead of waiting for it. */
+export class OpenCancel {
+  cancelledAt = 0;
+  private reject!: (error: LaunchCancelled) => void;
+  private readonly signal = new Promise<never>((_, reject) => { this.reject = reject; });
+  /** Aborts when a cancelled browser had its time to start and close cleanly, and must be ended instead. */
+  readonly overdue = new AbortController();
+  constructor() { this.signal.catch(() => {}); }
+  get cancelled(): boolean { return this.cancelledAt > 0; }
+  cancel(): void {
+    if (this.cancelled) return;
+    this.cancelledAt = Date.now();
+    this.reject(new LaunchCancelled());
+    setTimeout(() => this.overdue.abort(), CANCELLED_START_GRACE_MS).unref?.();
+  }
+  check(): void { if (this.cancelled) throw new LaunchCancelled(); }
+  /** `work` runs on after a cancel; its late result is ignored. */
+  race<T>(work: Promise<T>): Promise<T> {
+    work.catch(() => {});
+    return Promise.race([this.signal, work]);
   }
 }
 
@@ -1007,6 +1038,7 @@ export class Launcher {
   /** Warnings of the start in flight, added to its result. */
   private startWarnings = new Map<string, string>();
   private startModesInFlight = new Map<string, boolean>();
+  private startCancels = new Map<string, OpenCancel>();
   /** Launch generations retained after a rejected start, keyed to that rejection. */
   private failedStartGenerations = new WeakMap<object, LaunchGeneration>();
   /**
@@ -1524,6 +1556,8 @@ export class Launcher {
     // that drew a small seed resolution (e.g. 1366 -> 683px) from opening as an unusable sliver.
     // Chromium 155 on a scaled Windows display measures both in CSS pixels; see pageScreen.
     const screen = this.pageScreen(profile);
+    const timezone = canonicalTimezone(profile.timezone);
+    const fingerprintProfile = timezone !== screen.timezone ? { ...screen, timezone } : screen;
     const [winW, winH] = launchWindowSize(screen.screenWidth, screen.screenHeight, this.windowWidthScale, this.windowHeightScale);
     const args = [
       `--remote-debugging-port=${port}`,
@@ -1549,7 +1583,7 @@ export class Launcher {
       // and across thousands of Cloud profiles that reached 166 GB on one operator's
       // machine. Cookies/site data are separate stores; this only trims asset caching.
       `--disk-cache-size=${20 * 1024 * 1024}`,
-      ...deriveFingerprintFlags(screen, undefined, softwareHost),
+      ...deriveFingerprintFlags(fingerprintProfile, undefined, softwareHost),
       // On a computer that draws in software, the profile's Windows text bucket (real-variation.ts).
       ...(softwareHost && this.hostPlatform === "win32" ? chromiumTextBucketArgs(textBucket(profile.fingerprintSeed, "windows")) : []),
       // Only profiles made with the engine's second media device table; the rest keep their devices.
@@ -1584,9 +1618,10 @@ export class Launcher {
       const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profile.id));
       // Windows drops trailing spaces from switch values, so the engine adds the space itself.
       args.push(`--aliasmode-window-label=${buildWindowLabel(profile.name, displayNo).trimEnd()}`);
-      // The engine draws the profile number on the Windows taskbar button of each window; an
-      // engine without the switch ignores it.
-      if (displayNo != null) args.push(`--aliasmode-window-badge=${displayNo}`);
+      // The engine draws the badge on the browser's taskbar, Dock and window icons; an engine
+      // without the switch ignores it.
+      const badge = profileBadge(profile.name, displayNo);
+      if (badge) args.push(`--aliasmode-window-badge=${badge}`);
     }
     args.push(`--force-webrtc-ip-handling-policy=${webRtcPolicy(profile)}`);
     // The engine sends no WebRTC packet behind the proxy, and shows a page the proxy's exit IP as
@@ -1916,6 +1951,7 @@ export class Launcher {
     // until after the map entry exists so even a synchronously-reentrant injected
     // fetch/spawn cannot start a duplicate. Capturing also avoids a wait cycle:
     // only the later transition waits for the one that was already registered.
+    const cancel = new OpenCancel();
     let promise!: Promise<LaunchStartResult>;
     promise = Promise.resolve()
       .then(async () => {
@@ -1924,14 +1960,16 @@ export class Launcher {
           await stopping;
         }
         this.startWarnings.delete(profileId);
-        const result = await this.doStart(profileId, launchArgs, opts);
+        cancel.check();
+        const result = await this.doStart(profileId, launchArgs, opts, cancel);
         this.watchLastWindow(profileId, opts, requestedHeadless);
         const warning = this.startWarnings.get(profileId);
         this.startWarnings.delete(profileId);
         return warning ? { ...result, warning } : result;
       })
       .catch((error) => {
-        if (error instanceof BrowserLaunchError || error instanceof SessionRestoreError) {
+        if (error instanceof LaunchCancelled) this.log(`start ${profileId}: closed while opening`);
+        if (error instanceof BrowserLaunchError || error instanceof SessionRestoreError || error instanceof LaunchCancelled) {
           if (error instanceof BrowserLaunchError && error.guidance) this.log(`start ${profileId} rejected: ${error.guidance}`);
           throw error;
         }
@@ -1948,20 +1986,33 @@ export class Launcher {
         if (this.startsInFlight.get(profileId) === promise) {
           this.startsInFlight.delete(profileId);
           this.startModesInFlight.delete(profileId);
+          this.startCancels.delete(profileId);
         }
         if (this.startAfterStop.get(profileId) === stopping) this.startAfterStop.delete(profileId);
       });
     this.startsInFlight.set(profileId, promise);
     this.startModesInFlight.set(profileId, requestedHeadless);
+    this.startCancels.set(profileId, cancel);
     if (stopping) this.startAfterStop.set(profileId, stopping);
     else this.startAfterStop.delete(profileId);
     return promise;
   }
 
+  /** End every start in progress, for an app that quits. */
+  cancelStarts(): void {
+    for (const cancel of this.startCancels.values()) cancel.cancel();
+  }
+
+  /** End a start in progress; stop() then finds nothing left to wait for. */
+  cancelStart(profileId: string): void {
+    this.startCancels.get(profileId)?.cancel();
+  }
+
   private async doStart(
     profileId: string,
     launchArgs: string[],
-    opts: LaunchStartOptions = {},
+    opts: LaunchStartOptions,
+    cancel: OpenCancel,
   ): Promise<LaunchStartResult> {
     const { chromeArgs, startupUrls } = splitLaunchUrls(launchArgs);
     const headless = opts.headless ?? this.headless;
@@ -2193,42 +2244,44 @@ export class Launcher {
     earlyBinary?.catch(() => {});
     const proxy = profile.proxy;
     const lookupExit = () => proxy && this.lookupExitLocationFn ? this.lookupExitLocationFn(proxy).catch(() => null) : Promise.resolve(null);
-    let exit = await lookupExit();
+    let exit = await cancel.race(lookupExit());
+    const savedTimezone = canonicalTimezone(profile.timezone);
     const needsExitIp = !!proxy && (profile.engine === "firefox" || this.chromiumWebRtcIp(profile));
-    const needsExitTimezone = !!proxy && !!this.lookupExitLocationFn && !profile.timezoneManual && (!profile.timezone || profile.timezone === this.hostTimezone);
+    const needsExitTimezone = !!proxy && !!this.lookupExitLocationFn && !profile.timezoneManual && (!savedTimezone || savedTimezone === canonicalTimezone(this.hostTimezone));
     // Without the exit IP, WebRTC behind the proxy finds no address at all, which a real browser
     // never shows, and a timezone that is still this computer's would show next to the proxy's IP.
     // A slow lookup gets more time through the proxy; a failed one is asked again after a minute.
-    if ((needsExitIp && !exit?.ip) || (needsExitTimezone && !exit?.timezone)) exit = await lookupExit();
-    if (exit?.timezone && exit.timezone !== profile.timezone && !profile.timezoneManual) {
+    if ((needsExitIp && !exit?.ip) || (needsExitTimezone && !exit?.timezone)) exit = await cancel.race(lookupExit());
+    const exitTimezone = exit?.timezone ? canonicalTimezone(exit.timezone) : "";
+    if (exitTimezone && exitTimezone !== savedTimezone && !profile.timezoneManual) {
       const unchanged = this.requireUnchangedProfile(profileId, profileSnapshot, "proxy exit lookup");
-      const updated = { ...unchanged, timezone: exit.timezone, locale: localeAfterProxyExit(unchanged, exit) };
+      const updated = { ...unchanged, timezone: exitTimezone, locale: localeAfterProxyExit(unchanged, { ...exit!, timezone: exitTimezone }) };
       syncFirefoxTimezone(updated);
       this.store.upsertProfile(updated);
       profile = this.store.getProfile(profileId)!;
       profileSnapshot = JSON.stringify(profile);
-      this.log(`profile ${profileId} timezone set to ${exit.timezone}${profile.locale !== unchanged.locale ? ` and language to ${profile.locale}` : ""} from its proxy exit`);
+      this.log(`profile ${profileId} timezone set to ${exitTimezone}${profile.locale !== unchanged.locale ? ` and language to ${profile.locale}` : ""} from its proxy exit`);
     }
     // Still no answer: the browser opens, and the user is told.
     if (needsExitTimezone && !exit?.timezone) this.startWarnings.set(profileId, PROXY_TIMEZONE_WARNING);
     if (profile.engine === "firefox") {
-      return this.startFreshFirefox(profile, startupUrls, opts, pendingSession, exit);
+      return this.startFreshFirefox(profile, startupUrls, opts, pendingSession, exit, cancel);
     }
     const webRtcIp = this.chromiumWebRtcIp(profile) ? this.webRtcExitIp(profile, exit) : undefined;
     const geolocation = profile.chromiumRuntime && chromiumHasExitSwitches(this.hostPlatform) ? this.exitGeolocation(profile, exit) : undefined;
     // Without the fonts of its OS, the browser shows this computer's fonts in place of them.
     const fontPack = this.fontPack(profile);
     let fontconfigFile = fontPack
-      ? chromiumFontconfigFile(await this.installFontPack(fontPack), process.env.FONTCONFIG_FILE || undefined)
+      ? chromiumFontconfigFile(await cancel.race(this.installFontPack(fontPack)), process.env.FONTCONFIG_FILE || undefined)
       : undefined;
 
     // A fresh generation is never spawned until the configured executable has
     // been canonicalized and matched byte-for-byte against the deployment pin.
     let verifiedBinary: { path: string; sha256: string };
     try {
-      verifiedBinary = await (earlyBinary ?? this.verifyConfiguredBinary(false, binaryKind(profile)));
+      verifiedBinary = await cancel.race(earlyBinary ?? this.verifyConfiguredBinary(false, binaryKind(profile)));
     } catch (error) {
-      if (error instanceof BrowserLaunchError) throw error;
+      if (error instanceof BrowserLaunchError || error instanceof LaunchCancelled) throw error;
       throw new BrowserLaunchError("binary_verification");
     }
     const launchBinaryPath = verifiedBinary.path;
@@ -2289,6 +2342,7 @@ export class Launcher {
 
     if (profile.proxy) await this.persistWebRtcPolicyPreference(profileId);
     await this.persistImagesPreference(profileId, !!profile.blockMedia);
+    await this.persistExtensionsDeveloperModePreference(profileId, this.profileNeedsExtensionsDeveloperMode(profile));
 
     // Identity bookmark (#2): `<name> · #<serial>` on a visible bookmark bar, pointing at the card.
     if (SESSION_LAUNCH) {
@@ -2309,8 +2363,10 @@ export class Launcher {
     let proc: SpawnedProcess | undefined;
     let spawnAttempted = false;
     let relayPort: number | undefined;
+    let launchedWs = "";
     let launchStartedAt = Date.now();
     try {
+      cancel.check();
       // Bring up the loopback HTTP/auth-or-SOCKS bridge before launch. Started
       // here (inside the try) so a later failure rolls it back too.
       if (needsProxyRelay(profile)) {
@@ -2406,7 +2462,9 @@ export class Launcher {
         rootStartTime: proc.rootStartTime,
       });
 
-      const ws = await this.waitForCdp(port, proc);
+      cancel.check();
+      const ws = launchedWs = await this.waitForCdp(port, proc, cancel);
+      cancel.check();
       this.log(`${profileId}: launch stage CDP ready`);
       profile = this.requireUnchangedProfile(profileId, profileSnapshot, "browser startup");
 
@@ -2419,7 +2477,7 @@ export class Launcher {
       let sample: FingerprintSample | null = null;
       const capturedFingerprint = await recordCapture({
         profile,
-        capture: async () => (sample = await this.captureFingerprintFn(ws)),
+        capture: async () => (sample = await cancel.race(this.captureFingerprintFn(ws))),
         save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
         log: (msg) => this.log(msg),
         // Mirrors buildArgs exactly: aliasmode forces the policy whenever the
@@ -2452,11 +2510,11 @@ export class Launcher {
       // Only a caller that navigates by itself (Cloud) and the Windows session launch use a late
       // restored page; a Local open reads the targets once instead of waiting up to 3 s for one.
       const startupTargets = restoreLastSession || SESSION_LAUNCH
-        ? await this.startupPageTargets(
+        ? await cancel.race(this.startupPageTargets(
           port,
           profileId,
           restoreLastSession && startupUrls.length === 0 && (opts.autoNavigate === false || SESSION_LAUNCH),
-        )
+        ))
         : { userUrls: [], profileCardPresent: false, firstRunPresent: false };
       const nativeSessionRestored = restoreLastSession && !!startupTargets?.userUrls.length;
 
@@ -2484,6 +2542,7 @@ export class Launcher {
           });
         }
       }
+      cancel.check();
       profile = this.requireUnchangedProfile(profileId, profileSnapshot, "search provider setup");
 
       // Identity card (#3): open the AdsPower-style landing page in its OWN tab (leaves the
@@ -2506,7 +2565,7 @@ export class Launcher {
           ? startupUrls.length ? startupUrls : !bundleTabUrls(pendingSession).length && home ? [home] : []
           : [];
         try {
-          await this.applySessionFn(ws, pendingSession, urls);
+          await cancel.race(this.applySessionFn(ws, pendingSession, urls));
         } catch (error) {
           // Navigation happens after cookies and storage have been restored.
           if (!(error instanceof SessionRestoreError) || error.operation !== "navigation") throw error;
@@ -2515,6 +2574,7 @@ export class Launcher {
         this.requireUnchangedProfile(profileId, profileSnapshot, "session restore");
       }
       // Before the platform page opens, so it loads with them. Set over the restored session.
+      cancel.check();
       await this.applyPendingCookies(profileId, ws);
       if (!pendingSession && profile.cookies.length > 0) {
         const cookies = profile.cookies.filter(cookieIsCurrent);
@@ -2522,7 +2582,7 @@ export class Launcher {
           this.log(`${profileId}: imported cookies have expired — skipped cookie import`);
         } else {
           try {
-            const { injected } = await this.ensureCookiesFn(ws, cookies);
+            const { injected } = await cancel.race(this.ensureCookiesFn(ws, cookies));
             this.log(
               injected
                 ? `imported missing cookies into ${profileId}`
@@ -2556,7 +2616,7 @@ export class Launcher {
             : [];
         if (urlsToOpen.length > 0) {
           try {
-            await this.navigate(ws, urlsToOpen);
+            await cancel.race(this.navigate(ws, urlsToOpen));
           } catch (err) {
             this.log(`startup navigation failed for ${profileId} (continuing): ${err instanceof Error ? err.message : err}`);
           }
@@ -2593,6 +2653,7 @@ export class Launcher {
         }
       }
 
+      cancel.check();
       this.requireUnchangedProfile(profileId, profileSnapshot, "launch commit");
       const info: LaunchInfo = {
         profileId,
@@ -2648,8 +2709,14 @@ export class Launcher {
           rootStartTime: proc?.rootStartTime,
         };
         try {
-          const owned = await this.exactOwnedPids(profileId, pendingLaunch);
-          if (owned === null) {
+          // A cancelled browser closes as Close does, so it saves its cookies and exits cleanly.
+          const closedCleanly = err instanceof LaunchCancelled && !!launchedWs
+            && await this.browserCloseFn(launchedWs, this.gracefulStopMs)
+            && await this.confirmLaunchStopped(profileId, pendingLaunch, this.persistedGroupProof(pendingLaunch) ?? undefined, true);
+          const owned = closedCleanly ? [] : await this.exactOwnedPids(profileId, pendingLaunch);
+          if (closedCleanly) {
+            teardownConfirmed = true;
+          } else if (owned === null) {
             this.log(`failed start ${profileId}: ownership scan inconclusive; refusing an unsafe PID-only kill`);
           } else if (!proc && owned.length === 0) {
             // A spawner can create the OS child and then throw before returning
@@ -2716,6 +2783,7 @@ export class Launcher {
     opts: LaunchStartOptions,
     pendingSession: string | null,
     exit: ExitLocation | null,
+    cancel: OpenCancel,
   ): Promise<LaunchStartResult> {
     const profileId = profile.id;
     const headless = opts.headless ?? this.headless;
@@ -2724,12 +2792,13 @@ export class Launcher {
     let binary: { path: string; sha256: string };
     try { binary = await this.verifyConfiguredBinary(true, "firefox"); }
     catch { throw new BrowserLaunchError("binary_verification"); }
+    cancel.check();
     const softwareHost = await this.softwareHost(profile, "firefox", binary.path);
     await this.cacheClears.get(profileId);
     // A profile of another OS never opens without that OS's fonts: it would show this
     // computer's font list. The first open waits for the download when no prefetch did it.
     const fontPack = this.fontPack(profile);
-    const fontsDir = fontPack ? await this.installFontPack(fontPack) : undefined;
+    const fontsDir = fontPack ? await cancel.race(this.installFontPack(fontPack)) : undefined;
     const userDataDir = this.userDataDir(profileId);
     const runtime = resolvePlaywrightRuntime();
     const ownerBinaryPath = this.unsafeDisableIdentityGates
@@ -2788,6 +2857,7 @@ export class Launcher {
         this.relays.set(profileId, relay);
         launch.relayPort = relay.port;
       }
+      cancel.check();
       this.requireUnchangedProfile(profileId, snapshot, "Firefox spawn");
       this.store.recordLaunch(launch);
       reserved = true;
@@ -2796,10 +2866,10 @@ export class Launcher {
         ? { server: `http://127.0.0.1:${launch.relayPort}` }
         : profile.proxy ? { server: `${profile.proxy.type}://${profile.proxy.host}:${profile.proxy.port}` } : undefined;
       // The engine shows the label in the native window title and adds the " — " separator itself,
-      // so no page script edits document.title. It draws the badge, the profile number, on the
-      // window's icon, as AliasMode Chromium does with --aliasmode-window-badge.
+      // so no page script edits document.title. It draws the badge on the browser's icon, as
+      // AliasMode Chromium does with --aliasmode-window-badge.
       const displayNo = profileDisplayNo(profile.customNo, this.store.getSerial(profileId));
-      const windowLabel = { text: buildWindowLabel(profile.name, displayNo).replace(/ \u2014 $/, ""), badge: displayNo ?? undefined };
+      const windowLabel = { text: buildWindowLabel(profile.name, displayNo).replace(/ \u2014 $/, ""), badge: profileBadge(profile.name, displayNo) };
       const running = await this.firefoxRuntime.start({
         profileId, executablePath: binary.path, executableSha256: binary.sha256,
         userDataDir, proxy, headless,
@@ -2818,6 +2888,7 @@ export class Launcher {
         timeoutMs: this.cdpReadyTimeoutMs,
       }, {
         reservation,
+        signal: cancel.overdue.signal,
         onSpawn: (spawned) => {
           launch.firefoxOwner = { ...owner, ...spawned };
           this.store.recordLaunch(launch);
@@ -2830,6 +2901,7 @@ export class Launcher {
           this.store.recordLaunch(launch);
         },
       }).catch((error) => {
+        cancel.check();
         // Firefox itself did not start or answer: say so, not "preflight".
         this.log(`start ${profileId}: Firefox did not start (${error instanceof Error ? error.message : error})`);
         throw new BrowserLaunchError(error instanceof FirefoxOwnerError && error.code === "timeout" ? "cdp_readiness" : "process_spawn");
@@ -2838,6 +2910,7 @@ export class Launcher {
       launch.pid = running.browserPid;
       launch.ws = firefoxEndpoint(running);
       this.store.recordLaunch(launch);
+      cancel.check();
       profile = this.requireUnchangedProfile(profileId, snapshot, "Firefox startup");
       let startupStatus = await this.firefoxStatus(launch);
       const restoreDeadline = Date.now() + 3_000;
@@ -2850,7 +2923,7 @@ export class Launcher {
       // The capture comes before the tabs: it can then use the empty first window, and no extra
       // window opens and closes in front of the user.
       const captured = await recordCapture({
-        profile, capture: () => this.captureFingerprintFn(launch.ws),
+        profile, capture: () => cancel.race(this.captureFingerprintFn(launch.ws)),
         save: (id, observed, verdict) => this.store.saveObservedFingerprint(id, observed, verdict),
         log: (msg) => this.log(msg), webrtc: webRtcPolicy(profile),
       });
@@ -2858,6 +2931,7 @@ export class Launcher {
         profile = this.store.getProfile(profileId)!;
         snapshot = JSON.stringify(profile);
       }
+      cancel.check();
       // Before any saved page loads, so the pages open logged in.
       if (sessionCookies.length) {
         await this.addNativeSessionCookiesFn(launch.ws, sessionCookies).catch(() => {
@@ -2869,17 +2943,18 @@ export class Launcher {
       if (!pendingSession) await this.applyPendingCookies(profileId, launch.ws);
       if (!nativeSessionRestored && closedTabs !== undefined) {
         // A saved tab that loads slowly, fails, or is already in use must not close the browser the user sees.
-        await this.navigate(launch.ws, closedTabs, true).catch((error) => {
+        await cancel.race(this.navigate(launch.ws, closedTabs, true)).catch((error) => {
           this.log(`${profileId}: not every saved tab loaded (continuing): ${error instanceof Error ? error.message : error}`);
         });
         nativeSessionRestored = closedTabs.length > 0;
       }
+      cancel.check();
       if (pendingSession) {
         const home = platformHomeUrl(profile.platform, telegramHomeClient(pendingSession));
         const urls = (opts.autoNavigate ?? true)
           ? startupUrls.length ? startupUrls : !bundleTabUrls(pendingSession).length && home ? [home] : []
           : [];
-        try { await this.applySessionFn(launch.ws, pendingSession, urls); }
+        try { await cancel.race(this.applySessionFn(launch.ws, pendingSession, urls)); }
         catch (error) {
           if (!(error instanceof SessionRestoreError) || error.operation !== "navigation") throw error;
           this.log(`${profileId}: session restored, but startup navigation failed; open the site manually`);
@@ -2887,16 +2962,17 @@ export class Launcher {
         await this.applyPendingCookies(profileId, launch.ws);
       } else {
         const cookies = profile.cookies.filter(cookieIsCurrent);
-        if (cookies.length) await this.ensureCookiesFn(launch.ws, cookies);
+        if (cookies.length) await cancel.race(this.ensureCookiesFn(launch.ws, cookies));
         if (opts.autoNavigate ?? true) {
           const savedTabs = opts.restoreLastSession === false ? [] : bundleTabUrls(this.store.getSessionBundle(profileId) ?? "");
           const home = platformHomeUrl(profile.platform);
           const urls = startupUrls.length ? startupUrls : nativeSessionRestored ? [] : closedTabs ?? (savedTabs.length ? savedTabs : home ? [home] : []);
-          await this.navigate(launch.ws, urls).catch(() => {
+          await cancel.race(this.navigate(launch.ws, urls)).catch(() => {
             this.log(`${profileId}: startup navigation failed; open the site manually`);
           });
         }
       }
+      cancel.check();
       this.requireUnchangedProfile(profileId, snapshot, "Firefox launch commit");
       this.markIdentityCertified(profileId);
       if (pendingSession) this.store.markSessionRestored(profileId, pendingSession);
@@ -3662,14 +3738,17 @@ export class Launcher {
       return existingStop.then((stopped) => stopped && this.store.getLaunch(profileId) === null);
     }
     // See start(): defer until this stop is discoverable, but wait only for the
-    // start that was already registered when stop() was called.
+    // start that was already registered when stop() was called. That start ends early.
+    this.cancelStart(profileId);
     let promise!: Promise<boolean>;
     promise = Promise.resolve()
       .then(async () => {
         if (existingStop) await existingStop;
         if (starting) {
-          this.log(`stop ${profileId}: waiting for in-flight start to settle`);
-          await starting.catch(() => {});
+          this.log(`stop ${profileId}: cancelling the start in progress`);
+          const cancelled = await starting.then(() => false, (error) => error instanceof LaunchCancelled);
+          // The cancelled start already closed the browser that `expected` names.
+          if (cancelled && !this.store.getLaunch(profileId)) return true;
         }
         // The post-stop cache delete runs on; start() waits for it and deletion is blocked until it ends.
         return await this.doStop(profileId, expected);
@@ -4491,6 +4570,66 @@ export class Launcher {
     catch (error) { throw new Error(`cannot persist image setting for ${profileId}: ${error instanceof Error ? error.message : error}`); }
   }
 
+  private profileNeedsExtensionsDeveloperMode(profile: Profile): boolean {
+    for (const id of profile.extensions ?? []) {
+      if (isFirefoxAddonId(id)) continue;
+      const extension = this.store.getExtension(id);
+      if (extension && extensionNeedsDeveloperMode(extension.id, extension.loadDir)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Enable `extensions.ui.developer_mode` in Default/Preferences when the profile has assigned
+   * local/file-uploaded extensions or extensions requesting `userScripts`. Never forces it off
+   * when disabled so a user's manual toggle stays intact. On Windows/macOS Chromium, this pref
+   * is also tracked in Secure Preferences (ENFORCE_ON_LOAD), so existing profiles may require
+   * an engine-side switch to guarantee persistence across pref-hash enforcement.
+   */
+  private async persistExtensionsDeveloperModePreference(profileId: string, enabled: boolean): Promise<void> {
+    if (!enabled) return;
+    const base = this.containedUserDataDir(profileId, "persistExtensionsDeveloperModePreference");
+    if (!base) throw new Error(`cannot persist extensions developer mode for unsafe profile id ${JSON.stringify(profileId)}`);
+    const dir = join(base, "Default");
+    const file = join(dir, "Preferences");
+    let parsed: unknown = {};
+    if (existsSync(file)) {
+      try {
+        parsed = JSON.parse(readFileSync(file, "utf8"));
+      } catch (error) {
+        throw new Error(
+          `cannot persist extensions developer mode for ${profileId}: Preferences is unreadable (${error instanceof Error ? error.message : error})`,
+        );
+      }
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`cannot persist extensions developer mode for ${profileId}: Preferences root is not an object`);
+    }
+    const prefs = parsed as Record<string, unknown>;
+    const priorExtensions = prefs.extensions && typeof prefs.extensions === "object" && !Array.isArray(prefs.extensions)
+      ? (prefs.extensions as Record<string, unknown>)
+      : {};
+    const priorUi = priorExtensions.ui && typeof priorExtensions.ui === "object" && !Array.isArray(priorExtensions.ui)
+      ? (priorExtensions.ui as Record<string, unknown>)
+      : {};
+    if (priorUi.developer_mode === true) return;
+    prefs.extensions = {
+      ...priorExtensions,
+      ui: {
+        ...priorUi,
+        developer_mode: true,
+      },
+    };
+    mkdirSync(dir, { recursive: true });
+    try {
+      await writeFileAtomic(file, JSON.stringify(prefs));
+    } catch (error) {
+      throw new Error(
+        `cannot persist extensions developer mode for ${profileId}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+
   /** Persist the WebRTC routing floor as profile state as well as argv state. */
   private async persistWebRtcPolicyPreference(profileId: string): Promise<void> {
     const base = this.containedUserDataDir(profileId, "persistWebRtcPolicyPreference");
@@ -4818,6 +4957,9 @@ export class Launcher {
         continue;
       }
       if (this.forgetLaunch(launch.profileId, currentLaunch)) {
+        // The user closed the browser before its start finished: end that start too. A process list
+        // read just before the spawn cannot show the browser yet, so a new launch is left alone.
+        if (Date.now() - launch.startedAt > 5_000) this.cancelStart(launch.profileId);
         cleared++;
         await this.cacheClears.get(launch.profileId);
       }
@@ -4826,7 +4968,7 @@ export class Launcher {
     return { cleared };
   }
 
-  private async waitForCdp(port: number, proc?: SpawnedProcess): Promise<string> {
+  private async waitForCdp(port: number, proc?: SpawnedProcess, cancel?: OpenCancel): Promise<string> {
     const deadline = Date.now() + this.cdpReadyTimeoutMs;
     const url = `http://127.0.0.1:${port}/json/version`;
     // Latch a PROVEN spawn failure (see SpawnedProcess.spawnFailed). Held in an object
@@ -4847,6 +4989,8 @@ export class Launcher {
       } catch {
         // Keep polling until the bounded readiness deadline.
       }
+      // A cancelled browser gets a short time to answer, so it can close cleanly instead of being killed.
+      if (cancel?.overdue.signal.aborted) cancel.check();
       // Checked AFTER the probe so a healthy browser always wins over a stale or
       // pessimistic spawner diagnostic; only an unreachable CDP fails on it. This turns
       // a mute timeout into an immediate safe launch category.
@@ -5899,6 +6043,21 @@ export function profileDisplayNo(customNo: string | undefined, serial: number | 
   const custom = (customNo ?? "").trim();
   if (custom) return custom;
   return serial != null ? String(serial) : null;
+}
+
+/**
+ * The text on a profile's browser icons, at most three characters so that it stays readable at
+ * taskbar size: a short number as it is, else the last three digits of its last number, else the
+ * initials of the number the operator typed or of the profile's name.
+ */
+export function profileBadge(name: string, displayNo: string | null): string | undefined {
+  const text = (displayNo ?? name).trim();
+  if (displayNo != null && [...text].length <= 3) return text || undefined;
+  const digits = text.match(/\d+/g)?.at(-1);
+  if (digits) return digits.slice(-3);
+  const words = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const initials = words.length > 1 ? words.slice(0, 2).map((word) => [...word][0]).join("") : [...(words[0] ?? "")].slice(0, 2).join("");
+  return initials.toUpperCase() || undefined;
 }
 
 /** The window-title prefix that identifies a profile: `<name> · #<no> — `. */

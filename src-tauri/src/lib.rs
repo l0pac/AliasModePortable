@@ -7,6 +7,8 @@ mod releases;
 mod runtime_descriptor;
 mod shutdown;
 mod sidecar;
+#[cfg(any(not(feature = "portable"), test))]
+mod storage_location;
 mod tray;
 mod update_attempt;
 mod update_download;
@@ -34,7 +36,7 @@ use tauri_plugin_shell::ShellExt;
 
 const IMPORT_RESTRICTION: &str = "Windows DPAPI protects persisted browser secrets, so this import works only for the same Windows machine and account. Persisted persona fields are preserved, but runtime or browser differences can change the account-visible fingerprint.";
 
-const ALLOWED_EXTERNAL_URLS: [&str; 10] = [
+const ALLOWED_EXTERNAL_URLS: [&str; 17] = [
     "https://aliasmode.com/support/",
     "https://aliasmode.com/supporters/",
     "https://aliasmode.com/terms/",
@@ -42,9 +44,16 @@ const ALLOWED_EXTERNAL_URLS: [&str; 10] = [
     "https://aliasmode.com/acceptable-use/",
     "https://nobleproxy.com/t/aliasmode",
     "https://t.me/aliasmode",
+    "https://t.me/aliasmodeZH",
+    "https://t.me/aliasmodeRU",
     "https://github.com/aliasmode/aliasmode",
     "https://xreacher.com/",
     "https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
+    "https://platform.openai.com/api-keys",
+    "https://platform.claude.com/keys/api-keys",
+    "https://aistudio.google.com/apikey",
+    "https://openrouter.ai/settings/keys",
+    "https://platform.deepseek.com/api_keys",
 ];
 
 const WINDOWS_ACCEPTANCE_BROWSER_ARGS: &str =
@@ -318,6 +327,52 @@ fn raise_window(pid: u32) {
     let _ = pid;
 }
 
+#[tauri::command]
+async fn pick_storage_directory(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    origin: tauri::State<'_, CredentialOrigin>,
+    initial_dir: Option<String>,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    credentials::authorize(&window, &origin)?;
+    if cfg!(feature = "portable") {
+        return Err("Move the entire portable folder instead.".into());
+    }
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(title.as_deref().unwrap_or("Choose storage folder"));
+    if let Some(dir) = initial_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let path = PathBuf::from(dir);
+        if path.is_dir() {
+            dialog = dialog.set_directory(path);
+        }
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    dialog.pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "folder picker dialog did not return a result".to_owned())?;
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    let path = folder
+        .into_path()
+        .map_err(|_| "selected folder path is unavailable".to_owned())?;
+    Ok(Some(
+        cli_compatible_windows_path(&path)
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -387,6 +442,8 @@ mod tests {
             "https://aliasmode.com/acceptable-use/",
             "https://nobleproxy.com/t/aliasmode",
             "https://t.me/aliasmode",
+            "https://t.me/aliasmodeZH",
+            "https://t.me/aliasmodeRU",
             "https://github.com/aliasmode/aliasmode",
             "https://xreacher.com/",
             "https://xreacher.com/?utm_source=aliasmode&utm_medium=app&utm_campaign=outreach&utm_content=profile-editor",
@@ -399,6 +456,11 @@ mod tests {
             "https://nobleproxy.com/continue/aliasmode?h=Ab3_x-Yz09Ab3_x-Yz09",
             "https://nobleproxy.com/continue/aliasmode?h=hJ8kQ2mN5pR7sT9vW1xY3zA6bC8dE0fG",
             "https://aliasmode.com/go/nobleproxy",
+            "https://platform.openai.com/api-keys",
+            "https://platform.claude.com/keys/api-keys",
+            "https://aistudio.google.com/apikey",
+            "https://openrouter.ai/settings/keys",
+            "https://platform.deepseek.com/api_keys",
             "https://aliasmode.com/go/sms-activate-2",
         ] {
             assert!(allowed_external_url(url));
@@ -580,6 +642,7 @@ pub fn run() {
             credential_set,
             credential_delete,
             raise_window,
+            pick_storage_directory,
             runtime_descriptor::agent_runtime_ready,
             runtime_descriptor::script_capability,
             shutdown::restart_after_mode_change,
@@ -592,9 +655,20 @@ pub fn run() {
             releases::update_now,
         ])
         .setup(move |app| {
-            let data_dir = resolve_data_dir(app.handle()).map_err(boxed)?;
+            let default_data_dir = resolve_data_dir(app.handle()).map_err(boxed)?;
             #[cfg(feature = "portable")]
-            app.manage(data_dir::lock(&data_dir)?);
+            let (data_dir, runtimes_dir, storage_warning): (PathBuf, Option<PathBuf>, Option<String>) = {
+                app.manage(data_dir::lock(&default_data_dir)?);
+                (default_data_dir.clone(), None, None)
+            };
+            #[cfg(not(feature = "portable"))]
+            let (data_dir, runtimes_dir, storage_warning) = {
+                let storage = storage_location::resolve_storage_paths(&default_data_dir);
+                if let Some(warning) = storage.warning.as_deref() {
+                    eprintln!("AliasMode storage location fallback: {warning}");
+                }
+                (storage.data_dir, storage.runtimes_dir, storage.warning)
+            };
             match import_request {
                 Err(error) => {
                     present_import_result(
@@ -633,7 +707,7 @@ pub fn run() {
             fs::create_dir_all(data_dir.join("profiles"))?;
             fs::create_dir_all(data_dir.join("inbox"))?;
             #[cfg(not(windows))]
-            credentials::set_secret_dir(&data_dir);
+            credentials::set_secret_dir(&default_data_dir);
 
             let resource_dir = app.path().resource_dir()?;
             let mut firefox = browser::verify_firefox_resource(&resource_dir).map_err(boxed)?;
@@ -703,7 +777,10 @@ pub fn run() {
             let handle = app.handle().clone();
             let (sidecar, port) = tauri::async_runtime::block_on(sidecar::launch_and_verify(
                 &handle,
+                &default_data_dir,
                 &data_dir,
+                runtimes_dir.as_deref(),
+                storage_warning.as_deref(),
                 &firefox,
                 &playwright_runtime,
                 &nonce,
@@ -717,7 +794,7 @@ pub fn run() {
             });
 
             let runtime_descriptor = runtime_descriptor::RuntimeDescriptorState::new(
-                &data_dir,
+                &default_data_dir,
                 nonce,
                 agent_nonce,
                 port,
@@ -729,7 +806,7 @@ pub fn run() {
             let origin = format!("http://127.0.0.1:{port}");
             app.manage(CredentialOrigin(origin.clone()));
             app.manage(sidecar.clone());
-            app.manage(tray::TrayState::new(&data_dir));
+            app.manage(tray::TrayState::new(&default_data_dir));
             if let Err(error) = app.add_capability(
                 CapabilityBuilder::new(format!("loopback-{port}"))
                     .local(false)
@@ -740,7 +817,8 @@ pub fn run() {
                     .permission("allow-script-capability")
                     .permission("allow-update-bridge")
                     .permission("allow-raise-window")
-                    .permission("allow-close-to-tray"),
+                    .permission("allow-close-to-tray")
+                    .permission("allow-storage-picker"),
             ) {
                 return Err(error.into());
             }
@@ -847,7 +925,7 @@ pub fn run() {
             }
             if !cfg!(feature = "portable") {
                 if let Err(error) =
-                    update_attempt::reconcile_after_startup(&data_dir, &update_relaunch)
+                    update_attempt::reconcile_after_startup(&default_data_dir, &update_relaunch)
                 {
                     eprintln!("AliasMode could not reconcile the previous update result: {error}");
                 }

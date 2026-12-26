@@ -31,7 +31,7 @@ export function portableLayout(executable: string, args: readonly string[]) {
   const app = join(root, "app");
   const data = join(root, "data");
   const flags = new Map([
-    ["--state-root", data], ["--desktop-root", data],
+    ["--state-root", data], ["--desktop-root", data], ["--default-state-root", data],
     ["--db", join(data, "profiles.sqlite")], ["--data-root", join(data, "profiles")],
   ]);
   for (const [i, arg] of args.entries()) {
@@ -51,6 +51,10 @@ export function portableLayout(executable: string, args: readonly string[]) {
   }
   return {
     ALIASMODE_STATE_ROOT: data,
+    ALIASMODE_DEFAULT_DATA_DIR: data,
+    ALIASMODE_DATA_DIR: data,
+    ALIASMODE_RUNTIMES_DIR: join(data, "runtimes"),
+    ALIASMODE_STORAGE_WARNING: "",
     ALIASMODE_RUNTIME_DESCRIPTOR: join(data, "agent-runtime.json"),
     ALIASMODE_DESKTOP_EXE: join(app, "aliasmode.exe"),
     ALIASMODE_PLAYWRIGHT_RUNTIME: join(app, "playwright"),

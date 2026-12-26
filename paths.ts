@@ -15,6 +15,7 @@ export interface StatePaths {
   inbox: string;
   reports: string;
   browser: string;
+  runtimes: string;
   config: string;
   operatorId: string;
   pendingSync: string;
@@ -37,6 +38,11 @@ export function resolvePortableStateRoot(
     : undefined;
 }
 
+function nonblank(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function resolveStateRoot(
   args: readonly string[],
   env: Record<string, string | undefined> = process.env,
@@ -48,11 +54,29 @@ export function resolveStateRoot(
   }
   return resolve(
     cwd,
-    flag(args, "state-root") ?? resolvePortableStateRoot(args, env, cwd) ?? env.ALIASMODE_STATE_ROOT ?? ".",
+    flag(args, "state-root") ?? resolvePortableStateRoot(args, env, cwd)
+      ?? nonblank(env.ALIASMODE_DATA_DIR) ?? nonblank(env.ALIASMODE_STATE_ROOT) ?? ".",
   );
 }
 
-export function statePaths(root: string): StatePaths {
+export function resolveDefaultStateRoot(
+  args: readonly string[],
+  env: Record<string, string | undefined> = process.env,
+  cwd = process.cwd(),
+): string {
+  if (portableBuild) return resolveStateRoot(args, env, cwd);
+  return resolve(
+    cwd,
+    flag(args, "default-state-root")
+      ?? resolvePortableStateRoot(args, env, cwd)
+      ?? nonblank(env.ALIASMODE_DEFAULT_DATA_DIR)
+      ?? flag(args, "state-root")
+      ?? nonblank(env.ALIASMODE_STATE_ROOT)
+      ?? ".",
+  );
+}
+
+export function statePaths(root: string, runtimesRoot?: string): StatePaths {
   const absolute = resolve(root);
   return {
     root: absolute,
@@ -64,6 +88,7 @@ export function statePaths(root: string): StatePaths {
     inbox: resolve(absolute, "inbox"),
     reports: resolve(absolute, "reports"),
     browser: resolve(absolute, "browser"),
+    runtimes: nonblank(runtimesRoot) ? resolve(runtimesRoot!) : resolve(absolute, "runtimes"),
     config: resolve(absolute, "config.json"),
     operatorId: resolve(absolute, ".operator-id"),
     pendingSync: resolve(absolute, "pending-sync.sqlite"),

@@ -14,14 +14,63 @@ $env:ALIASMODE_STATE_ROOT = Join-Path $base 'other'
 $env:ALIASMODE_RUNTIME_DESCRIPTOR = Join-Path $base 'wrong.json'
 $env:ALIASMODE_DESKTOP_EXE = Join-Path $base 'wrong.exe'
 New-Item -ItemType Directory -Path $base,$env:APPDATA,$env:LOCALAPPDATA | Out-Null
+$env:ALIASMODE_DEFAULT_DATA_DIR = Join-Path $base 'env-default'
+$env:ALIASMODE_DATA_DIR = Join-Path $base 'env-data'
+$env:ALIASMODE_RUNTIMES_DIR = Join-Path $base 'env-runtimes'
+$pointer = @{
+  version = 1
+  dataDir = Join-Path $base 'pointer-data'
+  runtimesDir = Join-Path $base 'pointer-runtimes'
+}
+# Valid, writable targets rule out a fallback caused by an unavailable directory.
+$decoys = @($env:ALIASMODE_DEFAULT_DATA_DIR, $env:ALIASMODE_DATA_DIR, $env:ALIASMODE_RUNTIMES_DIR,
+            $pointer.dataDir, $pointer.runtimesDir)
+New-Item -ItemType Directory -Path $decoys | Out-Null
 Write-Output "Test directory $base"
 robocopy $packagePath $out /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -gt 7) { throw 'Cannot copy package' }
 $sidecar = Join-Path $out 'app\aliasmode-sidecar.exe'
+New-Item -ItemType Directory -Path "$out\data" | Out-Null
+$pointer | ConvertTo-Json | Set-Content -LiteralPath "$out\data\storage-location.json" -Encoding utf8NoBOM
+$pointerHash = (Get-FileHash -LiteralPath "$out\data\storage-location.json").Hash
 & $sidecar list
 if ($LASTEXITCODE -ne 0 -or !(Test-Path "$out\data\profiles.sqlite")) { throw 'CLI chose the wrong database' }
 & $sidecar list --state-root $base 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'CLI accepted a different state root' }
+& $sidecar list --default-state-root $base 2>$null
+if ($LASTEXITCODE -eq 0) { throw 'CLI accepted a different default root' }
+
+function Test-PortableStorage([string]$root, $descriptor) {
+  $port = [uint16]$descriptor.port
+  $dashboard = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop
+  if ($dashboard.OwningProcess -ne $descriptor.sidecarPid -or $dashboard.LocalAddress -ne '127.0.0.1') {
+    throw 'Unexpected dashboard listener'
+  }
+  $origin = "http://127.0.0.1:$port"
+  $api = "$origin/ui/api/storage"
+  $info = Invoke-RestMethod -Uri $api -NoProxy -MaximumRedirection 0 -TimeoutSec 15
+  if (!$info.ok -or !$info.portable -or $info.defaultDataDir -ne "$root\data" -or
+      $info.activeDataDir -ne "$root\data" -or $info.activeRuntimesDir -ne "$root\data\runtimes" -or
+      $info.customDataDir -or $info.customRuntimesDir -or $info.warning -or $info.restartRequired -or
+      $info.configuredDataDir -or $info.configuredRuntimesDir -or
+      $info.envOverrides.dataDir -or $info.envOverrides.runtimesDir) {
+    throw 'Portable storage settings escaped the package or followed an override'
+  }
+  $requests = @{
+    validate = @{ kind = 'data'; path = $pointer.dataDir }
+    migrate = @{ dataDir = $pointer.dataDir; runtimesDir = $pointer.runtimesDir; keepBackup = $true }
+    reset = @{ kind = 'all' }
+  }
+  foreach ($operation in $requests.Keys) {
+    $result = Invoke-RestMethod -Method Post -Uri "$api/$operation" -Headers @{ Origin = $origin } `
+      -ContentType 'application/json' -Body ($requests[$operation] | ConvertTo-Json -Compress) `
+      -NoProxy -MaximumRedirection 0 -TimeoutSec 15 -SkipHttpErrorCheck -StatusCodeVariable status
+    if ($status -ne 403 -or $result.error -ne 'Move the entire portable folder instead.') {
+      throw "Expected portable storage rejection for $operation, got HTTP $status"
+    }
+  }
+  Write-Output 'PASS - portable storage paths fixed, validate/migrate/reset rejected'
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -61,12 +110,13 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
     if ($listener.OwningProcess -ne $r.sidecarPid -or $listener.LocalAddress -ne '127.0.0.1') {
       throw 'Expected an isolated portable loopback endpoint'
     }
+    Test-PortableStorage $root $r
     if($create){
       $result= & $helper profiles create --name PortableFixture
       if($LASTEXITCODE -ne 0){throw 'fixture creation failed'}
     }
     $list= & $helper profiles list
-    if($LASTEXITCODE -ne 0 -or $list -notmatch 'PortableFixture'){throw "fixture missing"}
+    if($LASTEXITCODE -ne 0 -or ($list -join "`n") -notmatch 'PortableFixture'){throw "fixture missing"}
     if(!(Test-Path "$root\data\webview\EBWebView")){throw 'Wrong WebView location'}
     "PASS - desktop + MCP + local profile + WebView ($root)"
   } finally {
@@ -76,15 +126,23 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
     }
     if($proc.ExitCode -ne 0 -or (Test-Path $marker)){throw "Unclean exit $($proc.ExitCode)"}
   }
+  if (Get-ChildItem -LiteralPath $decoys -Force) { throw 'Storage written into an override directory' }
 }
 Set-Content -LiteralPath "$out\data\config.json" -Value '{"version":1,"mode":"local","localAnalytics":false}' -Encoding utf8NoBOM
 Set-Content -LiteralPath "$out\data\tray.json" -Value '{"version":1,"closeToTray":false}' -Encoding utf8NoBOM
 Test-PortableDesktop $out $true
+# Repeat with only the on-disk pointer so environment precedence cannot mask it.
+$env:ALIASMODE_DEFAULT_DATA_DIR = $null
+$env:ALIASMODE_DATA_DIR = $null
+$env:ALIASMODE_RUNTIMES_DIR = $null
 $moved=Join-Path $base 'Перенос 2'
 Move-Item -LiteralPath $out -Destination $moved
 Test-PortableDesktop $moved $false
+if ((Get-FileHash -LiteralPath "$moved\data\storage-location.json").Hash -ne $pointerHash) {
+  throw 'Storage pointer was modified'
+}
 if((Test-Path $env:ALIASMODE_STATE_ROOT) -or (Test-Path $out)){throw 'state leaked outside portable root'}
-if (Get-ChildItem -LiteralPath $base -Directory | Where-Object { $_.FullName -notin @($moved,$env:APPDATA,$env:LOCALAPPDATA) }) {
+if (Get-ChildItem -LiteralPath $base -Directory | Where-Object { $_.FullName -notin (@($moved,$env:APPDATA,$env:LOCALAPPDATA) + $decoys) }) {
   throw 'Unexpected directory outside the moved package'
 }
 if (Get-ChildItem -LiteralPath $env:APPDATA,$env:LOCALAPPDATA -Filter '*aliasmode*' -Force) { throw 'AliasMode state in AppData' }
@@ -103,6 +161,7 @@ $before = (Get-FileHash -LiteralPath $db).Hash
 $version = (Get-Item "$moved\app\aliasmode.exe").VersionInfo.ProductVersion
 & "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before) { throw 'Offline import failed' }
+if (Test-Path -LiteralPath "$moved\data\storage-location.json") { throw 'Imported an external storage pointer' }
 & "$moved\app\aliasmode-sidecar.exe" portable-import --from $source --version $version 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'Import overwrote an existing profile store' }
 Test-PortableDesktop $moved $false

@@ -32,10 +32,10 @@ test("legacy marker, corrupt schema or missing manifest cannot create a profile"
 test("desktop, CLI and MCP follow the executable after a move, regardless of cwd", () => {
   const { tmp, root, exe, data } = fixture();
   cpSync(join(import.meta.dir, marker), join(root, marker));
-  const args = ["start", "--state-root", data, "--desktop-root", data, "--db",
+  const args = ["start", "--state-root", data, "--desktop-root", data, "--default-state-root", data, "--db",
     join(data, "profiles.sqlite"), "--data-root", join(data, "profiles")];
   expect(portableLayout(exe, args).ALIASMODE_STATE_ROOT).toBe(data);
-  for (const flag of ["--state-root", "--desktop-root", "--db", "--data-root"]) {
+  for (const flag of ["--state-root", "--desktop-root", "--default-state-root", "--db", "--data-root"]) {
     expect(() => portableLayout(exe, [...args, flag, tmp])).toThrow();
     expect(() => portableLayout(exe, [flag + "=" + tmp])).toThrow();
   }
@@ -47,6 +47,10 @@ test("desktop, CLI and MCP follow the executable after a move, regardless of cwd
   expect(env.ALIASMODE_RUNTIME_DESCRIPTOR).toBe(join(moved, "data", "agent-runtime.json"));
   expect(env.ALIASMODE_DESKTOP_EXE).toBe(join(moved, "app", "aliasmode.exe"));
   expect(env.ALIASMODE_STATE_ROOT).toBe(join(moved, "data"));
+  expect(env.ALIASMODE_DEFAULT_DATA_DIR).toBe(join(moved, "data"));
+  expect(env.ALIASMODE_DATA_DIR).toBe(join(moved, "data"));
+  expect(env.ALIASMODE_RUNTIMES_DIR).toBe(join(moved, "data", "runtimes"));
+  expect(env.ALIASMODE_STORAGE_WARNING).toBe("");
   expect(existsSync(root)).toBe(false);
 });
 

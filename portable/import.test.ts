@@ -29,7 +29,7 @@ function fixture() {
   const database = join(source, "profiles.sqlite");
   new ProfileStore(database).close();
   const db = new Database(database);
-  db.exec("INSERT INTO profiles (id, fingerprint_seed) VALUES ('example', 1)");
+  db.exec("INSERT INTO profiles (id, fingerprint_seed, notes, cloud_version) VALUES ('example', 1, 'fixture note', 42)");
   db.close();
   writeFileSync(join(source, "profiles", "example", "fixture"), "test");
   const run = () => importLocal(exe, source, ALIASMODE_VERSION, stopped);
@@ -46,6 +46,41 @@ test("Local import checks the staged database and never merges, edits the source
   expect(readFileSync(join(data, "profiles", "example", "fixture"), "utf8")).toBe("test");
   expect(existsSync(join(data, "pending-sync.key"))).toBe(false);
   await expect(run()).rejects.toThrow("never merges");
+});
+
+test.each([
+  ["beta.80 labeled beta.81", "ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version"],
+  ["missing notes", "ALTER TABLE profiles DROP COLUMN notes"],
+  ["missing cloud_version", "ALTER TABLE profiles DROP COLUMN cloud_version"],
+  ["wrong notes type", "ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles ADD COLUMN notes INTEGER"],
+  ["wrong cloud_version type", "ALTER TABLE profiles DROP COLUMN cloud_version; ALTER TABLE profiles ADD COLUMN cloud_version TEXT"],
+  ["generated notes", "ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles ADD COLUMN notes TEXT AS (name)"],
+  ["missing launches table", "DROP TABLE launches"],
+  ["launches view", "ALTER TABLE launches RENAME TO old_launches; CREATE VIEW launches AS SELECT * FROM old_launches"],
+  ["unexpected trigger", "CREATE TRIGGER extra AFTER DELETE ON profiles BEGIN SELECT 1; END"],
+  ["unrecognized column", "ALTER TABLE profiles ADD COLUMN future TEXT"],
+])("Local import rejects %s without modifying the source or activating staging", async (_, sql) => {
+  const { database, source, pkg, run } = fixture();
+  const db = new Database(database);
+  try {
+    db.exec(sql!);
+  } finally {
+    db.close();
+  }
+  const before = readFileSync(database);
+  const files = readdirSync(source).sort();
+  await expect(run()).rejects.toThrow("Database schema");
+  expect(readFileSync(database)).toEqual(before);
+  expect(readdirSync(source).sort()).toEqual(files);
+  expect(readdirSync(pkg).sort()).toEqual([marker, "app"]);
+});
+
+test("Local import accepts the current schema regardless of migration column order", async () => {
+  const { database, run } = fixture();
+  const db = new Database(database);
+  db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles ADD COLUMN notes TEXT");
+  db.close();
+  expect(await run()).toBe(1);
 });
 
 test("incompatible, busy and inconclusive sources fail without touching the destination", async () => {

@@ -8,6 +8,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
 import { isSafeProfileId } from "../profile-id.ts";
+import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { HostProcessSnapshot } from "../launcher.ts";
 import { packageRoot, plain } from "./layout.ts";
@@ -72,6 +73,9 @@ function checkCopy(stage: string) {
   const db = new Database(join(stage, "profiles.sqlite"), { readonly: true });
   try {
     db.exec("PRAGMA trusted_schema = OFF");
+    if (!ProfileStore.matchesCurrentSchema(db)) {
+      throw new ImportError(`Database schema does not match AliasMode ${ALIASMODE_VERSION}.`);
+    }
     const result = db.query("PRAGMA integrity_check").values();
     if (result.length !== 1 || result[0]?.[0] !== "ok") throw new ImportError("Database integrity check failed.");
     if (db.query("SELECT 1 FROM launches LIMIT 1").get()) throw new ImportError("Active browser records found.");
