@@ -19,7 +19,8 @@ import type { CloudConnectionRuntime } from "./cloud-connection.ts";
 import type { CloudBrowserLifecycle } from "./cloud-browser.ts";
 import { helperEnvironment, type McpTunnelLifecycle } from "./mcp-tunnel.ts";
 import type { PendingSyncRuntime } from "./pending-sync.ts";
-import type { StatePaths } from "./paths.ts";
+// Portable fork: keep the installed copy's automation endpoint separate.
+import { defaultAutomationPort, type StatePaths } from "./paths.ts";
 import {
   handleRequest,
   handleRemoteBrowserControl,
@@ -281,7 +282,7 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
 
 export function serveDesktopAutomationApi(opts: Omit<DashboardServerOptions, "hostname" | "port">) {
   try {
-    return serveAutomationApi({ ...opts, port: 50400 });
+    return serveAutomationApi({ ...opts, port: defaultAutomationPort });
   } catch {
     return undefined;
   }

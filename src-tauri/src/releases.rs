@@ -716,6 +716,10 @@ pub async fn check_for_updates(
     app: AppHandle,
     coordinator: tauri::State<'_, UpdateCoordinator>,
 ) -> Result<UpdateStatus, String> {
+    // Portable fork: upstream NSIS cannot preserve this layout.
+    if cfg!(feature = "portable") {
+        return Err("This portable build does not use installer updates.".into());
+    }
     if !cfg!(any(
         target_os = "windows",
         target_os = "macos",
@@ -869,6 +873,9 @@ pub async fn update_now(
     coordinator: tauri::State<'_, UpdateCoordinator>,
     on_progress: Channel<UpdateProgress>,
 ) -> Result<(), String> {
+    if cfg!(feature = "portable") {
+        return Err("This portable build does not use installer updates.".into());
+    }
     if !cfg!(any(
         target_os = "windows",
         target_os = "macos",

@@ -46,7 +46,8 @@ import {
   canonicalUserPageUrl,
 } from "./session.ts";
 import { importBuffers, importInbox, watchInbox } from "./inbox.ts";
-import { ensureStateDirectories, profileDataPaths, resolveStateRoot, statePaths, type StatePaths } from "./paths.ts";
+// Portable fork: use the same local endpoint as the packaged desktop.
+import { defaultAutomationPort, ensureStateDirectories, profileDataPaths, resolveStateRoot, statePaths, type StatePaths } from "./paths.ts";
 import { migrateLegacyState, type LegacyMigrationResult, type MigrationOptions } from "./migration.ts";
 import {
   AppConfigStore,
@@ -2759,7 +2760,7 @@ async function main() {
     }
     case "start": {
       const store = new ProfileStore(dbPath);
-      const port = Number(flag(rest, "port") ?? 50400);
+      const port = Number(flag(rest, "port") ?? defaultAutomationPort);
 
       // Persisted mode is authoritative. The legacy HUB_URL fallback exists only
       // for existing installations that have not completed first-run selection.
@@ -3004,7 +3005,7 @@ async function main() {
       serveDashboard({
         launcher,
         store,
-        port: Number(flag(rest, "port") ?? 50400),
+        port: Number(flag(rest, "port") ?? defaultAutomationPort),
         lifecycleAdmission,
         appConfig,
         paths,
@@ -3030,7 +3031,7 @@ async function main() {
       // Write after every profile so a partial/interrupted run still leaves a
       // usable report on disk instead of nothing.
       const report = await runDiagnostics({
-        baseUrl: `http://127.0.0.1:${Number(flag(rest, "port") ?? 50400)}`,
+        baseUrl: `http://127.0.0.1:${Number(flag(rest, "port") ?? defaultAutomationPort)}`,
         profiles,
         relaunch: has(rest, "relaunch"),
         collectLogin: !has(rest, "no-login"),

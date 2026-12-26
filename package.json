@@ -14,6 +14,7 @@
     "docs:public": "bun scripts/generate-public-docs.mjs",
     "docs:public:check": "bun scripts/generate-public-docs.mjs --check",
     "desktop:prepare": "bun scripts/prepare-windows-bundle.ts",
+    "portable:build": "bun scripts/build-portable.ts",
     "desktop:build:nsis": "bun run desktop:prepare && tauri build --bundles nsis --no-sign",
     "desktop:prepare:macos": "bun scripts/prepare-macos-bundle.ts",
     "desktop:build:macos": "bun run desktop:prepare:macos && tauri build --bundles app,dmg",

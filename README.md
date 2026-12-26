@@ -1,4 +1,8 @@
-# AliasMode
+# AliasMode Portable
+
+Independent Windows fork of [AliasMode](https://github.com/aliasmode/aliasmode).
+The portable build is experimental. See [build instructions and limitations](portable/README.md).
+Links to the original installers below refer to upstream builds.
 
 AliasMode is a free, open-source [antidetect browser](https://aliasmode.com/) and local-first profile manager, with its own open-source engine, [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox), and optional cloud synchronization for teams.
 
@@ -23,7 +27,7 @@ Chinese version: [简体中文](README.zh-CN.md)
 
 Browser cache, history, downloads, and temporary files remain local in both modes.
 
-## Portable mode
+## Legacy portable mode in a conventional build
 
 To keep all AliasMode state next to the app, place an empty file named `portable` or `portable.txt` beside the AliasMode executable before starting it. A `data` directory beside the executable also turns portable mode on. The app then keeps profiles, browser downloads, logs, and the database in that `data` directory instead of the operating system application data folder, so the whole folder can be moved to another Windows installation.
 

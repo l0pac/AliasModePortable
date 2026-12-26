@@ -127,6 +127,9 @@ async function serve(): Promise<never> {
   const code = await runProcess(node, [host], childEnvironment({
     ALIASMODE_APP_VERSION: VERSION,
     ALIASMODE_DESKTOP_EXE: desktopExecutable(),
+    // Portable fork: the host must discover the same desktop as its launcher.
+    ...(process.env.ALIASMODE_PORTABLE === "1" && process.env.ALIASMODE_RUNTIME_DESCRIPTOR
+      ? { ALIASMODE_RUNTIME_DESCRIPTOR: process.env.ALIASMODE_RUNTIME_DESCRIPTOR } : {}),
   }));
   process.exit(code);
 }

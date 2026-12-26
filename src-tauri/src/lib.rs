@@ -1,5 +1,7 @@
 mod browser;
 mod credentials;
+// Portable fork: exclude the AppData resolver entirely from standalone builds.
+#[cfg_attr(feature = "portable", path = "portable.rs")]
 mod data_dir;
 mod releases;
 mod runtime_descriptor;
@@ -519,6 +521,28 @@ mod tests {
 }
 
 pub fn run() {
+    #[cfg(all(feature = "portable", windows))]
+    {
+        let data = data_dir::from_exe().unwrap_or_else(|message| {
+            use windows::{core::HSTRING, Win32::UI::WindowsAndMessaging::*};
+            if !background_requested(std::env::args_os()) {
+                unsafe {
+                    let _ = MessageBoxW(
+                        None,
+                        &HSTRING::from(&message),
+                        &HSTRING::from("AliasMode Portable"),
+                        MB_ICONERROR,
+                    );
+                }
+            }
+            eprintln!("{message}");
+            std::process::exit(1);
+        });
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data.join("webview"));
+        for key in ["TEMP", "TMP", "TMPDIR"] {
+            std::env::set_var(key, data.join("tmp"));
+        }
+    }
     // WebKitGTK's DMA-BUF renderer shows an empty window with several graphics drivers
     // (NVIDIA in particular). The dashboard needs no GPU path.
     #[cfg(target_os = "linux")]
@@ -528,6 +552,13 @@ pub fn run() {
     let background = background_requested(std::env::args_os());
     let update_relaunch = update_attempt::parse_relaunch_argument(std::env::args_os().skip(1));
     let import_request = parse_cloakpit_import_args(std::env::args_os().skip(1));
+    let context = tauri::generate_context!();
+    #[cfg(feature = "portable")]
+    let context = {
+        let mut context = context;
+        context.config_mut().identifier = "io.github.l0pac.aliasmodeportable".into();
+        context
+    };
     let app = tauri::Builder::default()
         .manage(RevealRequested::default())
         .manage(releases::UpdateCoordinator::default())
@@ -565,6 +596,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             let data_dir = resolve_data_dir(app.handle()).map_err(boxed)?;
+            #[cfg(feature = "portable")]
+            app.manage(data_dir::lock(&data_dir)?);
             match import_request {
                 Err(error) => {
                     present_import_result(
@@ -762,6 +795,10 @@ pub fn run() {
                         window.app_handle().exit(1);
                     }
                 });
+            #[cfg(all(windows, feature = "portable"))]
+            let webview_builder = webview_builder
+                .data_directory(data_dir.join("webview"))
+                .title("AliasMode Portable");
             #[cfg(windows)]
             let webview_builder = if let Some(args) = windows_acceptance_browser_args(
                 matches!(
@@ -811,14 +848,17 @@ pub fn run() {
             } else if background {
                 window.hide()?;
             }
-            if let Err(error) = update_attempt::reconcile_after_startup(&data_dir, &update_relaunch)
-            {
-                eprintln!("AliasMode could not reconcile the previous update result: {error}");
+            if !cfg!(feature = "portable") {
+                if let Err(error) =
+                    update_attempt::reconcile_after_startup(&data_dir, &update_relaunch)
+                {
+                    eprintln!("AliasMode could not reconcile the previous update result: {error}");
+                }
             }
             startup_cleanup.disarm();
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("AliasMode desktop failed");
 
     let requested_exit_code = Arc::new(AtomicI32::new(0));

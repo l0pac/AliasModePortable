@@ -147,13 +147,15 @@ export const SIDECAR_BUILD_FLAGS = [
   "--external=electron",
 ];
 
-export async function compileSidecar(cwd: string, output: string, target = WINDOWS_SIDECAR_TARGET): Promise<void> {
+// Portable fork: lock storage selection into the compiled executable.
+export async function compileSidecar(cwd: string, output: string, target = WINDOWS_SIDECAR_TARGET, portable = false): Promise<void> {
   const child = Bun.spawn([
     process.execPath,
     "build",
     "--compile",
     `--target=${target}`,
     ...SIDECAR_BUILD_FLAGS,
+    ...(portable ? ["--define=ALIASMODE_PORTABLE_BUILD=true"] : []),
     // One program for the sidecar and the MCP helper; Cargo builds the aliasmode-mcp launcher.
     "sidecar-entry.ts",
     "--outfile",

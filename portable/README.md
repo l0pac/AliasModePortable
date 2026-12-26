@@ -1,0 +1,39 @@
+# Windows portable development build
+
+This fork adds a separate Windows x64 build. It has no installer. Close all of its processes before copying the entire folder. Start `app\aliasmode.exe` in the copy. A new copy without data starts empty. Never unpack the application over an existing installation or mix databases.
+
+| Location | Role |
+| --- | --- |
+| `aliasmode-portable.json` | Required format marker. Keep it unchanged. |
+| `app\` | GUI, CLI, MCP, Firefox and Playwright resources |
+| `data\` | Local database, profiles, logs, WebView2 state and runtime descriptor |
+
+The compiled CLI and MCP helper resolve paths from the package regardless of their working directory. Portable desktop automation uses loopback port 50401. Configure external MCP clients with the new absolute helper path after moving the folder. Run only one portable desktop at a time.
+
+## Local checks
+
+Use Windows x64, PowerShell 7, Rust with the MSVC toolchain and Windows SDK, WebView2 Runtime, and Bun **1.2.21** on PATH. The MCP integration failed with Bun 1.4.3. Download [the pinned Firefox zip](https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip) and keep its filename. The build verifies both the archive and executable hashes.
+
+```powershell
+$env:ALIASMODE_FIREFOX_ARCHIVE = Join-Path $HOME 'Downloads\aliasmode-159.0-beta.43-win.x86_64.zip'
+bun install --frozen-lockfile
+bun run portable:build --debug
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features portable
+pwsh -NoProfile -File scripts/test-portable.ps1
+```
+
+The build refuses to replace an existing output under `dist`. The smoke test copies the clean package to a new temporary directory and creates a synthetic local profile through MCP. It stops the desktop, moves the directory, checks the same profile through the relocated desktop and rejects a corrupt marker. A successful run removes its own temporary copy.
+
+## Upstream preflight
+
+Run `pwsh -NoProfile -File scripts/check-portable-upstream.ps1 -Tag v0.1.0-beta.82` in the repository to check a specific release against committed HEAD. Without a tag the check uses the most recently published beta. It fetches a candidate reference and computes the merge tree without changing the branch, index or files. A conflict fails the job. A clean merge is only a preflight result.
+
+On the default branch the scheduled workflow checks upstream daily. A pull request runs a separate Windows build and relocation check. Neither job publishes or installs an update.
+
+## Limits
+
+This is a local development build based on the fork's beta.80 sources. The upstream installer update commands are blocked. There is no signed public update channel yet. The workflow tests a candidate and has no publishing permissions.
+
+Windows Credential Manager entries are scoped to this copy's path. Moving the folder or reinstalling Windows can require signing in again. Site sessions, managed secrets, cloud synchronization and third-party extensions have separate portability limits. Keep an independent backup. Treat the whole data folder as confidential. Do not copy credentials or data from a running installation. Never distribute a used package.
+
+Windows and external browsers can maintain OS state. The smoke test does not certify a clean Windows reinstall, a second physical computer, or a full audit of browser writes. A public release still needs a review of bundled third-party licenses and corresponding source obligations.

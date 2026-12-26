@@ -1,5 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+// Portable fork: compiled paths are pinned by sidecar-entry, independent of cwd.
+declare const ALIASMODE_PORTABLE_BUILD: boolean;
+export const portableBuild = typeof ALIASMODE_PORTABLE_BUILD !== "undefined" && ALIASMODE_PORTABLE_BUILD;
+export const defaultAutomationPort = portableBuild ? 50401 : 50400;
 
 export interface StatePaths {
   root: string;
@@ -38,6 +42,10 @@ export function resolveStateRoot(
   env: Record<string, string | undefined> = process.env,
   cwd = process.cwd(),
 ): string {
+  if (portableBuild) {
+    if (!env.ALIASMODE_STATE_ROOT) throw new Error("Missing portable storage root");
+    return env.ALIASMODE_STATE_ROOT;
+  }
   return resolve(
     cwd,
     flag(args, "state-root") ?? resolvePortableStateRoot(args, env, cwd) ?? env.ALIASMODE_STATE_ROOT ?? ".",

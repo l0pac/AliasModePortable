@@ -1,0 +1,63 @@
+name: Portable Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional upstream version tag for a merge preflight only
+        type: string
+        required: false
+  schedule:
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the merge without running upstream code
+        shell: pwsh
+        env:
+          UPSTREAM_TAG: ${{ inputs.tag }}
+        run: ./scripts/check-portable-upstream.ps1 -Tag $env:UPSTREAM_TAG
+
+  relocation:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+          components: rustfmt
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test portable/layout.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
+      - name: Fetch pinned Firefox archive
+        shell: pwsh
+        run: |
+          $name = 'aliasmode-159.0-beta.43-win.x86_64.zip'
+          $file = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/$name" -o $file
+          if ($LASTEXITCODE) { throw 'Firefox download failed' }
+          "ALIASMODE_FIREFOX_ARCHIVE=$file" | Add-Content $env:GITHUB_ENV
+      - run: bun run portable:build --debug
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features portable
+      - run: pwsh -NoProfile -File scripts/test-portable.ps1
