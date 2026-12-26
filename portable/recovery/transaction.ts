@@ -22,10 +22,30 @@ const paths = (root: string, tx: Operation) => ({
 
 export function verifyActive(root: string, state: Journal, ops: PairOps) {
   checkPointer(root, state);
+  requireLab(state.nextDatabase === undefined, "EDIT_PENDING");
   const { active } = state;
   const report = ops.inspect(join(root, pairPath(active.key)), active.version);
   requireLab(report.database === active.database, "DATABASE_HASH");
   return report;
+}
+
+// Under the same exclusive lease, authorize exactly one prepared database
+// replacement. Never learn a new trusted hash from an unannounced disk change.
+export function replaceDatabase(root: string, ops: PairOps, prepare: (dir: string) => {
+  database: string; publish: () => void;
+}, cut: Cut) {
+  const state = load(root);
+  verifyActive(root, state, ops);
+  const prepared = prepare(join(root, pairPath(state.active.key)));
+  verifyActive(root, state, ops);
+  state.nextDatabase = prepared.database;
+  save(root, state);
+  cut("edit-prepared");
+  prepared.publish();
+  cut("edit-published");
+  const result = recover(root, ops, cut);
+  requireLab(result.active.database === prepared.database, "EDIT_FAILED");
+  return result;
 }
 
 // Re-read the on-disk decision even in the error handler. An exception after a
@@ -33,7 +53,17 @@ export function verifyActive(root: string, state: Journal, ops: PairOps) {
 export function recover(root: string, ops: PairOps, cut: Cut) {
   const state = load(root);
   const { active, undo, tx } = state;
-  if (!tx) return state;
+  if (!tx) {
+    if (state.nextDatabase !== undefined) {
+      checkPointer(root, state);
+      const { database } = ops.inspect(join(root, pairPath(active.key)), active.version);
+      requireLab(database === active.database || database === state.nextDatabase, "DATABASE_HASH");
+      active.database = database;
+      delete state.nextDatabase;
+      save(root, state, cut);
+    }
+    return state;
+  }
   const { stage, target, copy, archive } = paths(root, tx);
   const old = join(root, pairPath(active.key));
   if (!tx.success) {

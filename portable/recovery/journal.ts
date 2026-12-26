@@ -18,18 +18,22 @@ export type Operation = {
          "committed" | "cleaning" | "reverting";
   success: { run: string; database: string; seal: string } | null;
 };
-export type Journal = { schema: 1; active: Active; undo: Backup | null; tx: Operation | null };
+export type Journal = {
+  schema: 1; active: Active; undo: Backup | null; tx: Operation | null;
+  nextDatabase?: string;
+};
 export type Cut = (phase: string) => void;
 
 function validId(id: string) { return typeof id === "string" && /^[a-f0-9]{32}$/.test(id); }
 function digest(s: string) { return typeof s === "string" && /^[a-f0-9]{64}$/.test(s); }
 function version(n: number) { return Number.isSafeInteger(n) && n > 0 && n < 1_000_000; }
 
-function validate({ schema, active, undo, tx }: Journal) {
+function validate({ schema, active, undo, tx, nextDatabase }: Journal) {
   requireLab(schema === 1 && validId(active.key) && version(active.version) && digest(active.database)
     && (active.run === null || validId(active.run)), "JOURNAL");
   requireLab(undo === null || (validId(undo.key) && undo.key !== active.key && digest(undo.seal)
     && version(undo.version) && undo.version + 1 === active.version), "JOURNAL");
+  requireLab(nextDatabase === undefined || (tx === null && digest(nextDatabase)), "JOURNAL");
   if (tx === null) return;
   const { target, copy, phase, kind, success } = tx;
   requireLab(validId(target) && validId(copy) && digest(tx.originalSeal) &&
