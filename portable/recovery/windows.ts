@@ -41,20 +41,24 @@ export function exists(path: string) {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
-// Only names, never caller-selected paths. Even an authentic portable root is out of scope.
-export function labRoot(name: string, init = false) {
-  requireLab(/^[a-z0-9][a-z0-9-]{0,39}$/.test(name), "LAB_NAME");
-  const parent = join(import.meta.dir, ".labs");
-  const drive = parse(parent).root;
+export function localDirectory(path: string) {
+  const drive = parse(path).root;
   const fs = Buffer.alloc(64);
   requireLab(/^[A-Za-z]:\\$/.test(drive) && win().GetDriveTypeW(wide(drive)) === 3 &&
     win().GetVolumeInformationW(wide(drive), null, 0, null, null, null, fs, 32) &&
     fs.toString("utf16le").split("\0")[0] === "NTFS", "LOCAL_NTFS_REQUIRED");
   let current = drive;
-  for (const component of dirname(parent).slice(drive.length).split("\\")) {
+  for (const component of path.slice(drive.length).split("\\")) {
     current = join(current, component);
     plain(current, true);
   }
+}
+
+// Only names, never caller-selected paths. Even an authentic portable root is out of scope.
+export function labRoot(name: string, init = false) {
+  requireLab(/^[a-z0-9][a-z0-9-]{0,39}$/.test(name), "LAB_NAME");
+  const parent = join(import.meta.dir, ".labs");
+  localDirectory(dirname(parent));
   if (init && !exists(parent)) mkdirSync(parent);
   plain(parent, true);
   const root = join(parent, "lab-" + name);

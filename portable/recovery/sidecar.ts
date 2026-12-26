@@ -23,7 +23,7 @@ const releases = new Map([
     sha: "2ee58a582a5865f8aa8318cb99e3220db0ca2afa6b22d8ca3aa3bccb8ca1d447" }],
 ]);
 
-function exact(dir: string, ...names: string[]) {
+export function exact(dir: string, ...names: string[]) {
   plain(dir, true);
   requireLab(JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(names.sort()), "INVENTORY");
 }
@@ -42,18 +42,21 @@ function program(dir: string, version: number) {
   requireLab(read(join(dir, marker)).equals(Buffer.from(manifest)), "MARKER");
   const file = join(dir, exe);
   requireLab(plain(file, false) === release.size, "SIDECAR");
+  requireLab(fileHash(file) === release.sha, "SIDECAR");
+  return release.sha;
+}
+
+export function fileHash(file: string, chunk = Buffer.alloc(1024 * 1024)) {
   const digest = createHash("sha256");
-  const chunk = Buffer.alloc(1024 * 1024);
   const fd = openSync(file, "r");
   try {
     let count;
     while ((count = readSync(fd, chunk, 0, chunk.length, null))) digest.update(chunk.subarray(0, count));
   } finally { closeSync(fd); }
-  requireLab(digest.digest("hex") === release.sha, "SIDECAR");
-  return release.sha;
+  return digest.digest("hex");
 }
 
-function source(version: number) {
+export function source(version: number) {
   const release = releases.get(version);
   requireLab(release, "VERSION");
   const dist = join(import.meta.dir, "../../dist");
@@ -71,7 +74,7 @@ function copyProgram(from: string, to: string) {
   for (const name of [exe, marker]) copyFileSync(join(from, name), join(to, name), constants.COPYFILE_EXCL);
 }
 
-function checkDatabase(bytes: Buffer, version: number) {
+export function inspectDatabase<T>(bytes: Buffer, version: number, inspect: (db: Database) => T) {
   // A closed WAL database has no side files here. SQLite deserialize needs
   // rollback format in memory. Never open the sealed file or edit its header.
   requireLab(bytes[18] === 2 && bytes[19] === 2, "WAL_FORMAT");
@@ -86,13 +89,19 @@ function checkDatabase(bytes: Buffer, version: number) {
       "WHERE name IN ('notes','cloud_version') ORDER BY name");
     requireLab(JSON.stringify(columns) === (version === 80 ? "[]" :
       '[["cloud_version","INTEGER"],["notes","TEXT"]]'), "SCHEMA");
-    const profiles = rows(version === 80 ? "SELECT id,fingerprint_seed,NULL,NULL FROM profiles" :
-      "SELECT id,fingerprint_seed,notes,cloud_version FROM profiles");
+    return inspect(db);
+  } finally { db.close(); }
+}
+
+function checkDatabase(bytes: Buffer, version: number) {
+  return inspectDatabase(bytes, version, db => {
+    const profiles = db.query(version === 80 ? "SELECT id,fingerprint_seed,NULL,NULL FROM profiles" :
+      "SELECT id,fingerprint_seed,notes,cloud_version FROM profiles").values();
     const row = profiles[0];
     requireLab(profiles.length === 1 && row && row[0] === "example" && row[1] === 1 &&
       (row[2] === null || typeof row[2] === "string") && row[3] === null, "PROFILE");
     return row[2];
-  } finally { db.close(); }
+  });
 }
 
 export function inspectSidecar(dir: string, version: number) {
