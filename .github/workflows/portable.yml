@@ -49,6 +49,8 @@ jobs:
           components: rustfmt
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - name: Exercise process crashes and recovery on Windows
+        run: bun test ./portable/recovery/windows.integration.ts
       - run: bun test portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
       - name: Fetch pinned Firefox archive
         shell: pwsh

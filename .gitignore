@@ -42,3 +42,6 @@ extensions/
 data/
 firefox/
 playwright/
+
+# Windows synthetic recovery labs (never packaged)
+/portable/recovery/.labs/
