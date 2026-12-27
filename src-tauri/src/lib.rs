@@ -5,6 +5,7 @@ mod credentials;
 mod data_dir;
 #[cfg(feature = "managed-portable")]
 pub mod managed;
+#[cfg_attr(feature = "managed-portable", path = "portable_releases.rs")]
 mod releases;
 mod runtime_descriptor;
 mod shutdown;
@@ -12,7 +13,9 @@ mod sidecar;
 #[cfg(any(not(feature = "portable"), test))]
 mod storage_location;
 mod tray;
+#[cfg(not(feature = "managed-portable"))]
 mod update_attempt;
+#[cfg(not(feature = "managed-portable"))]
 mod update_download;
 
 use credentials::{credential_delete, credential_get, credential_set, CredentialOrigin};
@@ -618,6 +621,7 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     let background = background_requested(std::env::args_os());
+    #[cfg(not(feature = "managed-portable"))]
     let update_relaunch = update_attempt::parse_relaunch_argument(std::env::args_os().skip(1));
     let import_request = parse_cloakpit_import_args(std::env::args_os().skip(1));
     let context = tauri::generate_context!();
@@ -644,8 +648,10 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(feature = "portable"))]
+    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = app
         .invoke_handler(tauri::generate_handler![
             credential_get,
             credential_set,
@@ -936,7 +942,8 @@ pub fn run() {
             } else if background {
                 window.hide()?;
             }
-            if !cfg!(feature = "portable") {
+            #[cfg(not(feature = "portable"))]
+            {
                 if let Err(error) =
                     update_attempt::reconcile_after_startup(&default_data_dir, &update_relaunch)
                 {
@@ -976,6 +983,10 @@ pub fn run() {
                 let _ = tauri::async_runtime::block_on(shutdown::graceful_sidecar_cleanup(
                     sidecar.inner(),
                 ));
+                #[cfg(feature = "managed-portable")]
+                if exit_code.load(Ordering::Acquire) == shutdown::UPDATE_EXIT {
+                    return; // the owned sidecar already confirmed shutdown and exited
+                }
                 let _ = sidecar.kill_owned();
             }
         }

@@ -11,6 +11,26 @@ use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
+// Only the managed helper accepts this exit code, and only after a private pipe ACK.
+#[cfg(feature = "managed-portable")]
+pub(crate) const UPDATE_EXIT: i32 = 43;
+
+#[cfg(feature = "managed-portable")]
+pub(crate) async fn finish_managed_update(
+    app: AppHandle,
+    sidecar: &SidecarSupervisor,
+    mut pipe: std::process::ChildStdin,
+) -> Result<(), String> {
+    use std::io::Write;
+    graceful_sidecar_cleanup(sidecar)
+        .await
+        .map_err(|_| "portable:SHUTDOWN_FAILED".to_owned())?;
+    pipe.write_all(&[UPDATE_EXIT as u8])
+        .map_err(|_| "portable:SHUTDOWN_FAILED".to_owned())?;
+    app.exit(UPDATE_EXIT);
+    Ok(())
+}
+
 #[derive(Default)]
 struct CloseState {
     in_progress: AtomicBool,
@@ -78,6 +98,7 @@ pub(crate) fn exit_after_cleanup_failure(
     );
 }
 
+#[cfg(not(feature = "managed-portable"))]
 pub(crate) fn exit_after_update_cleanup_failure(
     app: AppHandle,
     sidecar: &SidecarSupervisor,

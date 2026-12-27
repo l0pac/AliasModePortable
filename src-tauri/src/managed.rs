@@ -189,7 +189,7 @@ fn active(root: &Path) -> io::Result<PathBuf> {
 
 // Inspect parents from the drive down *before* asking Windows for the long,
 // on-disk spelling. Never canonicalize through a junction or file link.
-fn physical_exe(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn physical_exe(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
     supported_volume(path)?;
     for dir in path
