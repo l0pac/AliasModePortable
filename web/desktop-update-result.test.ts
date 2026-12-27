@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   updateSuccessAlreadyShown,
+  updateBannerDismissedAtStartup,
+  UPDATE_RESULT_SHOWN_KEY,
   updateResultAlreadyShown,
   updateResultId,
   describeDesktopUpdateResult,
@@ -50,6 +52,34 @@ test("parses only safe durable desktop update results", () => {
     expectedVersion: "0.1.0-beta.48",
     reason: "browserCleanup",
   });
+});
+
+test("committed Portable attempts show once without dismissal and restored attempts wait for dismissal", () => {
+  const prefs = new Map<string, string>();
+  const start = (id: string, kind: "apply" | "rollback", result: "committed" | "restored") =>
+    updateBannerDismissedAtStartup({ state: "portable", id, kind, result, reason: null },
+      key => prefs.get(key) ?? null, (key, value) => prefs.set(key, value));
+  for (const kind of ["apply", "rollback"] as const) {
+    for (const id of ["a".repeat(32), "b".repeat(32)]) {
+      expect(start(id, kind, "committed")).toBe(false);
+      expect(start(id, kind, "committed")).toBe(true);
+    }
+    const restored = "c".repeat(32);
+    expect(start(restored, kind, "restored")).toBe(false);
+    expect(start(restored, kind, "restored")).toBe(false);
+    prefs.set(UPDATE_RESULT_SHOWN_KEY, restored);
+    expect(start(restored, kind, "restored")).toBe(true);
+  }
+});
+
+test("identical installer errors are distinct attempts even with an old dismissal cookie", () => {
+  const failure = { state: "failedOrInterrupted", fromVersion: "1", expectedVersion: "2", reason: "browserCleanup" } as const;
+  expect(updateResultId(failure)).toBeNull();
+  for (let launch = 0; launch < 2; launch++) {
+    expect(updateBannerDismissedAtStartup(failure, () => "failure:1:2:browserCleanup",
+      () => { throw Error("cannot persist an installer failure"); })).toBe(false);
+  }
+  expect(updateResultAlreadyShown({ state: "installedRelaunchUnconfirmed", version: "2" }, "relaunch:2")).toBe(false);
 });
 
 test("rejects malformed or unknown durable update results", () => {

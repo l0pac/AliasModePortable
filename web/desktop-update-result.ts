@@ -86,19 +86,30 @@ export const UPDATE_SUCCESS_SHOWN_KEY = "aliasmode.update-success-shown";
 export const UPDATE_RESULT_SHOWN_KEY = "aliasmode.update-result-shown";
 
 export function updateResultAlreadyShown(result: DesktopUpdateResult | null, shownId: string | null): boolean {
-  if (!result) return false;
-  const id = result.state === "portable" ? result.id ?? "legacy" :
-    result.state === "succeeded" ? `success:${result.version}` :
-    result.state === "installedRelaunchUnconfirmed" ? `relaunch:${result.version}` :
-    `failure:${result.fromVersion}:${result.expectedVersion}:${result.reason}`;
-  return shownId === id;
+  return result?.state === "portable" && shownId === updateResultId(result);
 }
 
-export function updateResultId(result: DesktopUpdateResult): string {
-  return result.state === "portable" ? result.id ?? "legacy" :
-    result.state === "succeeded" ? `success:${result.version}` :
-    result.state === "installedRelaunchUnconfirmed" ? `relaunch:${result.version}` :
-    `failure:${result.fromVersion}:${result.expectedVersion}:${result.reason}`;
+export function updateResultId(result: DesktopUpdateResult): string | null {
+  return result.state === "portable" ? result.id ?? "legacy" : null;
+}
+
+// Read the previous cookie before marking this launch. Restorations still need
+// explicit dismissal. Installer errors have no attempt ID and may recur.
+export function updateBannerDismissedAtStartup(
+  result: DesktopUpdateResult | null,
+  read: (key: string) => string | null,
+  write: (key: string, value: string) => void,
+): boolean {
+  if (result?.state === "succeeded") {
+    const shown = updateSuccessAlreadyShown(result, read(UPDATE_SUCCESS_SHOWN_KEY));
+    if (!shown) write(UPDATE_SUCCESS_SHOWN_KEY, result.version);
+    return shown;
+  }
+  const shown = updateResultAlreadyShown(result, read(UPDATE_RESULT_SHOWN_KEY));
+  if (!shown && result?.state === "portable" && result.result === "committed" && result.id) {
+    write(UPDATE_RESULT_SHOWN_KEY, result.id);
+  }
+  return shown;
 }
 
 /**

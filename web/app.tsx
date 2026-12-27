@@ -45,10 +45,8 @@ import { THEME_KEY, readThemeChoice, themeCookie, type ThemeChoice } from "./the
 import {
   describeDesktopUpdateResult,
   parseDesktopUpdateResult,
-  UPDATE_SUCCESS_SHOWN_KEY,
   UPDATE_RESULT_SHOWN_KEY,
-  updateSuccessAlreadyShown,
-  updateResultAlreadyShown,
+  updateBannerDismissedAtStartup,
   updateResultId,
   type DesktopUpdateResult,
 } from "./desktop-update-result.ts";
@@ -2715,10 +2713,7 @@ function App() {
         if (!active) return;
         const result = parseDesktopUpdateResult(value);
         setDesktopUpdateResult(result);
-        // A successful update shows at the first start of its version only (a cookie outlives restarts).
-        setDesktopUpdateResultDismissed(updateSuccessAlreadyShown(result, readPref(UPDATE_SUCCESS_SHOWN_KEY)) ||
-          updateResultAlreadyShown(result, readPref(UPDATE_RESULT_SHOWN_KEY)));
-        if (result?.state === "succeeded") writePref(UPDATE_SUCCESS_SHOWN_KEY, result.version);
+        setDesktopUpdateResultDismissed(updateBannerDismissedAtStartup(result, readPref, writePref));
       })
       .catch((error) => {
         if (active) updateError(error);
@@ -4985,7 +4980,8 @@ function App() {
             type="button"
             aria-label={t("Dismiss last update result")}
             onClick={() => {
-              if (desktopUpdateResult) writePref(UPDATE_RESULT_SHOWN_KEY, updateResultId(desktopUpdateResult));
+              const id = desktopUpdateResult && updateResultId(desktopUpdateResult);
+              if (id) writePref(UPDATE_RESULT_SHOWN_KEY, id);
               setDesktopUpdateResultDismissed(true);
             }}
           >
