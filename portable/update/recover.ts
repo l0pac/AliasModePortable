@@ -174,6 +174,13 @@ export function reconcile(root: string, reason = "INTERRUPTED") {
   return committed ? "committed" : "restored";
 }
 
+export function pendingStatus(root: string, trust: ValidatedTrustConfig) {
+  const tx = readOperation(root);
+  verifyPersistedBaseline(fs.readSmallFile(join(root, REVOCATION_STATE_FILE), MAX_STATE_BYTES), trust);
+  metadata(root, tx);
+  return { kind: tx.kind, phase: tx.phase };
+}
+
 export function recover(root: string, trust: ValidatedTrustConfig) {
   return fs.withGateLock(root, () => {
     if (!fs.exists(join(root, block))) {
@@ -191,9 +198,7 @@ export function recover(root: string, trust: ValidatedTrustConfig) {
       idleUndo(root, activeKey);
       return "idle";
     }
-    const tx = readOperation(root);
-    verifyPersistedBaseline(fs.readSmallFile(join(root, REVOCATION_STATE_FILE), MAX_STATE_BYTES), trust);
-    if (tx.phase === "drain") {
+    if (pendingStatus(root, trust).phase === "drain") {
       cancelDrain(root);
       return "restored";
     }

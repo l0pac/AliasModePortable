@@ -188,7 +188,7 @@ function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir
 // Probe all sharing modes, including delete, before copying or cleaning.
 // Directory handles require FILE_FLAG_BACKUP_SEMANTICS. Never follow a reparse point.
 export function probeUnused(path: string, directory: boolean) {
-  const handle = win().CreateFileW(wide(path), 0x80010000, 0, null, 3,
+  const handle = win().CreateFileW(wide(path), directory ? 0x80010000 : 0xc0010000, 0, null, 3,
     0x00200000 | (directory ? 0x02000000 : 0), null);
   requireUpdate(handle !== -1n, "FILE_BUSY", "File in use");
   win().CloseHandle(handle);

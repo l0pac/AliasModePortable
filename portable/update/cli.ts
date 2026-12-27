@@ -1,7 +1,7 @@
 /** Root-only offline update helper. Trust is fixed at build time. */
 import { basename, dirname, join, resolve } from "node:path";
 import { requireUpdate, UpdateRefusal } from "./contract.ts";
-import { block, idleUndo, readOperation, recover } from "./recover.ts";
+import { block, idleUndo, pendingStatus, recover } from "./recover.ts";
 import { apply, rollback } from "./transaction.ts";
 import { embeddedTrust } from "./trust.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
@@ -161,7 +161,7 @@ function runStatus(args: readonly string[]): void {
   const rootPath = resolveOwnManagedRoot();
   const trust = embeddedTrust();
   if (windowsHostFs.exists(join(rootPath, block))) {
-    const { kind, phase } = readOperation(rootPath);
+    const { kind, phase } = pendingStatus(rootPath, trust);
     console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, kind, phase }));
     return;
   }
