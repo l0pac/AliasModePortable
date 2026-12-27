@@ -228,29 +228,23 @@ pub async fn update_now(
         .state::<std::sync::Arc<shutdown::CloseState>>()
         .inner()
         .clone();
-    if !close.claim_update() {
+    if !close.begin_download() {
         return Err(BUSY.into());
     }
     let prepared = tokio::time::timeout(
         Duration::from_secs(40 * 60),
         tauri::async_runtime::spawn_blocking(move || prepare(checked, on_progress)),
     )
-    .await;
-    let pipe = match prepared {
-        Ok(Ok(Ok(pipe))) => pipe,
-        Ok(Ok(Err(error))) => {
-            close.release();
-            return Err(error);
-        }
-        Ok(Err(_)) => {
-            close.release();
-            return Err(INVALID.into());
-        }
-        Err(_) => {
-            close.release();
-            return Err("portable:FEED_UNAVAILABLE".into());
-        }
-    };
+    .await
+    .map_err(|_| "portable:FEED_UNAVAILABLE".to_owned())
+    .and_then(|task| task.map_err(|_| INVALID.to_owned()))
+    .and_then(|pipe| pipe);
+    // Only the verified helper's drain request competes with an ordinary quit.
+    let claimed = close.finish_download(prepared.is_ok());
+    let pipe = prepared?;
+    if !claimed {
+        return Err(BUSY.into());
+    }
     shutdown::finish_managed_update(app, &sidecar, pipe).await
 }
 

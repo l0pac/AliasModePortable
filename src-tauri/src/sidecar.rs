@@ -580,7 +580,9 @@ pub async fn launch_and_verify(
                             "AliasMode sidecar exited unexpectedly (code {:?})",
                             exit.code
                         );
-                        present_unexpected_exit(&app, exit.code);
+                        if !background {
+                            present_unexpected_exit(&app, exit.code);
+                        }
                         app.exit(1);
                     }
                     break;

@@ -17,41 +17,71 @@ pub(crate) struct CloseState {
     in_progress: std::sync::atomic::AtomicU8,
 }
 
+// A close prompt may overlap a download. Neither can release the other's claim.
+const DOWNLOADING: u8 = 1;
+const PROMPT: u8 = 2;
+const STOPPING: u8 = 4;
+const EXIT_READY: u8 = 5;
+#[cfg(feature = "managed-portable")]
+const DRAINING: u8 = 6;
+#[cfg(feature = "managed-portable")]
+const UPDATE_READY: u8 = 7;
+
 impl CloseState {
-    pub(crate) fn claim(&self) -> bool {
-        self.claim_kind(1)
-    }
-    #[cfg(any(feature = "managed-portable", test))]
-    pub(crate) fn claim_update(&self) -> bool {
-        self.claim_kind(2)
-    }
-    fn claim_kind(&self, kind: u8) -> bool {
+    fn transition(&self, from: u8, to: u8) -> bool {
         self.in_progress
-            .compare_exchange(0, kind, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
-    pub(crate) fn release(&self) {
-        self.in_progress.store(0, Ordering::Release);
+    fn claim(&self) -> bool {
+        self.in_progress
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                (s <= DOWNLOADING).then_some(s | PROMPT)
+            })
+            .is_ok()
+    }
+    fn release(&self) {
+        self.in_progress.fetch_and(!PROMPT, Ordering::AcqRel);
+    }
+    pub(crate) fn stopping(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) >= STOPPING
     }
     #[cfg(feature = "managed-portable")]
-    pub(crate) fn is_claimed(&self) -> bool {
-        self.in_progress.load(Ordering::Acquire) != 0
+    pub(crate) fn begin_download(&self) -> bool {
+        self.transition(0, DOWNLOADING)
     }
-    #[cfg(any(feature = "managed-portable", test))]
+    #[cfg(feature = "managed-portable")]
+    pub(crate) fn finish_download(&self, prepared: bool) -> bool {
+        if prepared && self.transition(DOWNLOADING, DRAINING) {
+            return true;
+        }
+        let _ = self
+            .in_progress
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                (s < STOPPING).then_some(s & !DOWNLOADING)
+            });
+        false
+    }
+    #[cfg(feature = "managed-portable")]
+    fn authorize(
+        &self,
+        cleanup: Result<(), String>,
+        mut pipe: impl std::io::Write,
+    ) -> Result<(), String> {
+        cleanup?;
+        pipe.write_all(&[UPDATE_EXIT as u8])
+            .map_err(|_| "Update helper disconnected.".to_owned())?;
+        self.in_progress.store(UPDATE_READY, Ordering::Release);
+        Ok(())
+    }
+    #[cfg(feature = "managed-portable")]
     pub(crate) fn update_exit_allowed(&self) -> bool {
-        self.in_progress.load(Ordering::Acquire) == 3
+        self.in_progress.load(Ordering::Acquire) == UPDATE_READY
     }
     #[cfg(feature = "managed-portable")]
-    pub(crate) fn update_in_progress(&self) -> bool {
-        self.in_progress.load(Ordering::Acquire) == 2
-    }
-    #[cfg(feature = "managed-portable")]
-    pub(crate) fn normal_exit_allowed(&self) -> bool {
-        self.in_progress.load(Ordering::Acquire) == 1
-    }
-    #[cfg(feature = "managed-portable")]
-    fn authorize_update_exit(&self) {
-        self.in_progress.store(3, Ordering::Release);
+    pub(crate) fn normal_exit_allowed(&self, has_service_window: bool) -> bool {
+        let state = self.in_progress.load(Ordering::Acquire);
+        state == EXIT_READY || (!has_service_window && state < DRAINING)
     }
 }
 
@@ -59,24 +89,18 @@ impl CloseState {
 pub(crate) async fn finish_managed_update(
     app: AppHandle,
     sidecar: &SidecarSupervisor,
-    mut pipe: std::process::ChildStdin,
+    pipe: std::process::ChildStdin,
 ) -> Result<(), String> {
-    use std::io::Write;
-    if let Err(error) = graceful_sidecar_cleanup(sidecar).await {
-        app.dialog().message(format!("AliasMode could not confirm safe browser service shutdown. The update was not authorized and will not be installed. {error}"))
-            .title("AliasMode update not installed").kind(MessageDialogKind::Error)
-            .buttons(MessageDialogButtons::Ok).show(move |_| app.exit(1));
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let cleanup = graceful_sidecar_cleanup(sidecar).await;
+    let state = app.state::<Arc<CloseState>>();
+    if let Err(error) = state.authorize(cleanup, pipe) {
+        exit_after_cleanup_failure_message(app, sidecar, "AliasMode update not installed",
+            format!("The update was not authorized. Start AliasMode again to restore the service. {error}"));
         return Err("portable:SHUTDOWN_FAILED".to_owned());
     }
-    if pipe.write_all(&[UPDATE_EXIT as u8]).is_err() {
-        // The helper did not receive the complete authorization byte. Exit this
-        // GUI cleanly so it cannot remain open with its service already stopped.
-        app.dialog().message("AliasMode closed its browser service, but could not hand off the update. The update was not installed. Start AliasMode again to restore the service.")
-            .title("AliasMode update not installed").kind(MessageDialogKind::Error)
-            .buttons(MessageDialogButtons::Ok).show(move |_| app.exit(1));
-        return Err("portable:SHUTDOWN_FAILED".to_owned());
-    }
-    app.state::<Arc<CloseState>>().authorize_update_exit();
     app.exit(UPDATE_EXIT);
     Ok(())
 }
@@ -166,6 +190,10 @@ fn exit_after_cleanup_failure_message(
     message: String,
 ) {
     let _ = sidecar.kill_owned();
+    if crate::background_requested(std::env::args_os()) {
+        app.exit(1);
+        return;
+    }
     app.dialog()
         .message(message)
         .title(title)
@@ -183,7 +211,6 @@ pub(crate) fn quit_after_cleanup(
     if !state.claim() {
         return;
     }
-    let _ = window.hide();
     finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
 }
 
@@ -194,17 +221,18 @@ fn finish_after_cleanup(
     action: CleanupAction,
 ) {
     let state = app.state::<Arc<CloseState>>().inner().clone();
+    state.in_progress.store(STOPPING, Ordering::Release);
     let _ = window.hide();
     tauri::async_runtime::spawn(async move {
         match graceful_sidecar_cleanup(&sidecar).await {
             Ok(()) => match action {
-                CleanupAction::Exit => app.exit(0),
+                CleanupAction::Exit => {
+                    state.in_progress.store(EXIT_READY, Ordering::Release);
+                    app.exit(0);
+                }
                 CleanupAction::Restart => app.request_restart(),
             },
-            Err(error) => {
-                state.release();
-                exit_after_cleanup_failure(app, &sidecar, error)
-            }
+            Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
         }
     });
 }
@@ -214,12 +242,13 @@ pub fn restart_after_mode_change(
     app: AppHandle,
     window: WebviewWindow,
     sidecar: tauri::State<'_, SidecarSupervisor>,
-) {
+) -> Result<(), String> {
     let state = app.state::<Arc<CloseState>>().inner().clone();
-    if !state.claim() {
-        return;
+    if !state.transition(0, STOPPING) {
+        return Err("An update or shutdown is already in progress.".into());
     }
     finish_after_cleanup(app, window, sidecar.inner().clone(), CleanupAction::Restart);
+    Ok(())
 }
 
 fn ask_to_close(
@@ -308,6 +337,10 @@ pub fn install_close_handler(
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
+            if crate::background_requested(std::env::args_os()) {
+                quit_after_cleanup(app.clone(), window.clone(), sidecar.clone());
+                return;
+            }
             if !state.claim() {
                 return;
             }
@@ -359,15 +392,47 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "managed-portable")]
     #[test]
-    fn close_and_update_claims_are_mutually_exclusive_and_update_exit_is_explicit() {
+    fn import_destroyed_and_ordinary_quit_during_download() {
         let state = CloseState::default();
-        assert!(state.claim_update());
-        assert!(!state.claim());
-        assert!(!state.update_exit_allowed());
-        state.release();
+        assert!(state.normal_exit_allowed(false));
+        assert!(!state.normal_exit_allowed(true));
+        assert!(state.begin_download());
+        assert!(!state.transition(0, super::STOPPING)); // mode restart
         assert!(state.claim());
-        assert!(!state.claim_update());
+        assert!(!state.claim());
+        state.release(); // dismissed prompt leaves the download reserved
+        assert!(!state.begin_download());
+        assert!(state.claim());
+        state
+            .in_progress
+            .store(super::STOPPING, super::Ordering::Release);
+        assert!(!state.finish_download(true));
+        assert!(state.stopping());
+        assert!(state.normal_exit_allowed(false));
         assert!(!state.update_exit_allowed());
+    }
+
+    #[cfg(feature = "managed-portable")]
+    #[test]
+    fn only_confirmed_cleanup_and_written_ack_allow_43() {
+        let state = CloseState::default();
+        assert!(state.begin_download());
+        assert!(!state.finish_download(false));
+        assert!(state.begin_download());
+        assert!(state.finish_download(true));
+        assert!(!state.claim());
+        assert!(state.stopping());
+        let mut bytes = vec![];
+        assert!(state.authorize(Err("shutdown".into()), &mut bytes).is_err());
+        assert!(bytes.is_empty());
+        assert!(state.authorize(Ok(()), &mut [][..]).is_err());
+        assert!(!state.update_exit_allowed());
+        state.authorize(Ok(()), &mut bytes).unwrap();
+        assert_eq!(bytes, [43]);
+        assert!(state.update_exit_allowed());
+        assert!(!state.normal_exit_allowed(true));
+        assert!(!state.normal_exit_allowed(false));
     }
 }

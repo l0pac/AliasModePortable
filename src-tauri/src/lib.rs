@@ -269,6 +269,9 @@ fn parse_cloakpit_import_args(
 }
 
 fn present_import_result(app: &tauri::AppHandle, ok: bool, message: &str) {
+    if background_requested(std::env::args_os()) {
+        return;
+    }
     app.dialog()
         .message(message)
         .title(if ok {
@@ -640,7 +643,7 @@ pub fn run() {
         .manage(Arc::new(shutdown::CloseState::default()))
         .manage(releases::UpdateCoordinator::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if background_requested(argv) {
+            if background_requested(argv) || app.state::<Arc<shutdown::CloseState>>().stopping() {
                 return;
             }
             app.state::<RevealRequested>()
@@ -979,21 +982,14 @@ pub fn run() {
                 }
             } else if code.is_none() || code == Some(0) {
                 let close = app.state::<Arc<shutdown::CloseState>>();
-                if close.normal_exit_allowed() {
-                    exit_code.store(code.unwrap_or(0), Ordering::Release);
+                let service_window = app.get_webview_window("main")
+                    .zip(app.try_state::<sidecar::SidecarSupervisor>());
+                if close.normal_exit_allowed(service_window.is_some()) {
+                    exit_code.store(0, Ordering::Release);
                 } else {
                     api.prevent_exit();
-                    if !close.is_claimed() {
-                        if let (Some(window), Some(sidecar)) = (
-                            app.get_webview_window("main"),
-                            app.try_state::<sidecar::SidecarSupervisor>(),
-                        ) {
-                            shutdown::quit_after_cleanup(
-                                app.clone(),
-                                window,
-                                sidecar.inner().clone(),
-                            );
-                        }
+                    if let Some((window, sidecar)) = service_window {
+                        shutdown::quit_after_cleanup(app.clone(), window, sidecar.inner().clone());
                     }
                 }
             } else if let Some(code) = code {
@@ -1028,13 +1024,6 @@ pub fn run() {
                 #[cfg(feature = "managed-portable")]
                 if exit_code.load(Ordering::Acquire) == shutdown::UPDATE_EXIT {
                     return; // the owned sidecar already confirmed shutdown and exited
-                }
-                #[cfg(feature = "managed-portable")]
-                if app
-                    .state::<Arc<shutdown::CloseState>>()
-                    .update_in_progress()
-                {
-                    return; // never force-stop potentially active user browser processes after an update refusal
                 }
                 let _ = sidecar.kill_owned();
             }
