@@ -6,6 +6,10 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { closeSync, cpSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { importLocal } from "../import.ts";
+import { receiveFeed, type FeedRequest } from "./feed.ts";
+import { apply as applyFeed } from "./transaction.ts";
+import { withFeedLease } from "./windows.ts";
+import { parseAndValidateTrustConfig } from "./trust.ts";
 import { originFile } from "./origin.ts";
 import { ProfileStore } from "../../store.ts";
 import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_REPOSITORY, parseForkReleaseIdentity } from "./contract.ts";
@@ -166,8 +170,36 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
     expect(active()).toBe(old);
     expect(existsSync(join(root, block))).toBe(false);
   } finally { closeSync(held); }
-  const applied = update(apply);
-  expect(applied.active).toBe(active());
+  // Run the same signed metadata-only and explicit download paths on the real
+  // binaries. Only the transport and GUI shutdown acknowledgement are simulated.
+  const input: FeedRequest = {
+    rootPath: root, host: fs, trust: parseAndValidateTrustConfig(readFileSync(trust, "utf8")),
+    get: async (url, init) => {
+      const file = url.split("/").pop()!;
+      expect(url).toBe("https://l0pac.github.io/AliasModePortable/updates/v1/stable/" + file);
+      expect(init.redirect).toBe("manual");
+      if (file.endsWith(".amupkg")) expect(input.install).toBeDefined();
+      return Object.defineProperty(new Response(readFileSync(join(bundle3, file))), "url", { value: url });
+    },
+  };
+  const offer = await withFeedLease(root, () => receiveFeed(input));
+  expect(offer.sha256).toBe(packed3.packageSha256);
+  let progress = 0;
+  input.install = {
+    digest: offer.digest!,
+    progress: bytes => { progress = bytes; },
+    apply: options => {
+      applyFeed(options, path => {
+        expect(path).toBe(app);
+        expect(existsSync(join(root, block))).toBe(true);
+        run("AliasModePortable.exe", ["--background", "--portable-update-probe"], 1);
+      });
+    },
+  };
+  await withFeedLease(root, () => receiveFeed(input));
+  expect(progress).toBe(offer.size!);
+  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8")).result).toBe("committed");
+  const applied = { active: active() };
   expect(active()).not.toBe(old);
   const live = join(root, "sets", active(), "data");
   expect(readFileSync(join(live, "profiles", "synthetic", "тест.txt"), "utf8")).toBe("synthetic");
