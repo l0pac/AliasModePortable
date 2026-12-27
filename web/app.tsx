@@ -1781,6 +1781,8 @@ function App() {
   const restoreInFlight = useRef(false);
   const savedSessionRestoreEnabled = useRef(true);
   const desktopUpdateCheckStarted = useRef(false);
+  // Both handlers can run before React renders either disabled button.
+  const desktopChangeInFlight = useRef(false);
   const isCloudMode = appMode?.mode === "cloud";
   // Profiles that need a proxy. Local mode only: a Cloud profile shows no
   // proxy until its encrypted payload is fetched, so the count would be wrong.
@@ -1995,7 +1997,7 @@ function App() {
 
   const installDesktopUpdate = async () => {
     const invoke = desktopInvoke();
-    if (!invoke || desktopUpdate?.state !== "available") return;
+    if (!invoke || desktopUpdate?.state !== "available" || restartRequired || desktopChangeInFlight.current) return;
     const onProgress = new Channel<unknown>();
     onProgress.onmessage = (value) => {
       try {
@@ -2009,6 +2011,7 @@ function App() {
         }
       } catch { /* Ignore malformed native progress without interrupting the update. */ }
     };
+    desktopChangeInFlight.current = true;
     setDesktopUpdateInstalling(true);
     setDesktopUpdateProgress({ phase: "preparing" });
     setDesktopUpdateErr(null);
@@ -2020,6 +2023,7 @@ function App() {
         await invoke("update_now", { onProgress });
       }
     } catch (error) {
+      desktopChangeInFlight.current = false;
       updateError(error);
       setDesktopUpdateProgress(null);
       setDesktopUpdateInstalling(false);
@@ -2200,12 +2204,15 @@ function App() {
   };
 
   const chooseMode = async (mode: "local" | "cloud"): Promise<boolean> => {
+    if (desktopChangeInFlight.current || restartRequired) return false;
+    desktopChangeInFlight.current = true;
+    let needsRestart = false;
     setModeBusy(true);
     setModeErr(null);
     try {
       const result = await selectAppMode(mode);
       setAppMode(result.config);
-      const needsRestart = result.restartRequired === true;
+      needsRestart = result.restartRequired === true;
       setRestartRequired(needsRestart);
       const invoke = desktopInvoke();
       if (needsRestart && invoke) await invoke("restart_after_mode_change");
@@ -2214,11 +2221,14 @@ function App() {
       setModeErr(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
+      // Once config changed, only the restart screen may proceed.
+      if (!needsRestart) desktopChangeInFlight.current = false;
       setModeBusy(false);
     }
   };
 
   const requestModeSwitch = (mode: "local" | "cloud") => {
+    if (desktopChangeInFlight.current || restartRequired) return;
     setModeErr(null);
     setPendingMode(mode);
   };
@@ -4490,7 +4500,7 @@ function App() {
         {pendingMode && (
           <ModeSwitchConfirmation
             mode={pendingMode}
-            busy={modeBusy}
+            busy={modeBusy || desktopUpdateInstalling}
             error={modeErr}
             onConfirm={() => void confirmModeSwitch()}
             onCancel={() => { if (!modeBusy) setPendingMode(null); }}
@@ -4999,7 +5009,7 @@ function App() {
             {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
             {desktopUpdateErr && <span className="modal-err" role="alert">{t(desktopUpdateErr)}</span>}
           </div>
-          <button className="btn primary" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
+          <button className="btn primary" type="button" disabled={modeBusy || desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
             {desktopUpdateInstalling ? t("Updating…") : t("Update now")}
           </button>
         </div>
@@ -5669,7 +5679,7 @@ function App() {
                 <Icon name="refresh" className="sm" />{desktopUpdateChecking ? t("Checking…") : t("Check for updates")}
               </button>
               {desktopUpdate?.state === "available" && (
-                <button className="btn primary" type="button" disabled={desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
+                <button className="btn primary" type="button" disabled={modeBusy || desktopUpdateChecking || desktopUpdateInstalling} onClick={() => void installDesktopUpdate()}>
                   {desktopUpdateInstalling ? t("Updating…") : t("Update now")}
                 </button>
               )}
@@ -6073,7 +6083,7 @@ function App() {
       {pendingMode && (
         <ModeSwitchConfirmation
           mode={pendingMode}
-          busy={modeBusy}
+          busy={modeBusy || desktopUpdateInstalling}
           error={modeErr}
           onConfirm={() => void confirmModeSwitch()}
           onCancel={() => { if (!modeBusy) setPendingMode(null); }}

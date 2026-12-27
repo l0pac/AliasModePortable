@@ -40,6 +40,20 @@ test("dashboard exposes account settings and confirms mode switching", () => {
   expect(app).toContain('invoke("restart_after_mode_change")');
 });
 
+test("mode writes and both update buttons reserve the same operation before the first await", () => {
+  const mode = app.slice(app.indexOf("const chooseMode ="), app.indexOf("const requestModeSwitch ="));
+  const install = app.slice(app.indexOf("const installDesktopUpdate ="), app.indexOf("const provisionRemoteMcp ="));
+  for (const handler of [mode, install]) {
+    const beforeAwait = handler.split("await ")[0]!;
+    expect(beforeAwait).toMatch(/if \(.*desktopChangeInFlight\.current.*\) return.*;[\s\S]*desktopChangeInFlight\.current = true;/);
+  }
+  expect(mode).toContain("await selectAppMode(mode)");
+  expect(mode).toContain("if (!needsRestart) desktopChangeInFlight.current = false;");
+  expect(install).toContain("catch (error) {\n      desktopChangeInFlight.current = false;");
+  expect(app.match(/busy=\{modeBusy \|\| desktopUpdateInstalling\}/g)).toHaveLength(2);
+  expect(app.match(/disabled=\{modeBusy \|\| desktopUpdateChecking \|\| desktopUpdateInstalling\}/g)).toHaveLength(2);
+});
+
 test("dashboard offers HTTPS proxies in both profile forms", () => {
   expect(app.match(/<option value="https">https<\/option>/g)).toHaveLength(2);
 });
