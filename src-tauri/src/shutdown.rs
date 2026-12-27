@@ -46,6 +46,11 @@ impl CloseState {
     pub(crate) fn stopping(&self) -> bool {
         self.in_progress.load(Ordering::Acquire) >= STOPPING
     }
+    fn claim_restart(&self) -> Result<(), String> {
+        self.transition(0, STOPPING)
+            .then_some(())
+            .ok_or_else(|| "An update or shutdown is already in progress.".to_owned())
+    }
     #[cfg(feature = "managed-portable")]
     pub(crate) fn begin_download(&self) -> bool {
         self.transition(0, DOWNLOADING)
@@ -243,10 +248,7 @@ pub fn restart_after_mode_change(
     window: WebviewWindow,
     sidecar: tauri::State<'_, SidecarSupervisor>,
 ) -> Result<(), String> {
-    let state = app.state::<Arc<CloseState>>().inner().clone();
-    if !state.transition(0, STOPPING) {
-        return Err("An update or shutdown is already in progress.".into());
-    }
+    app.state::<Arc<CloseState>>().claim_restart()?;
     finish_after_cleanup(app, window, sidecar.inner().clone(), CleanupAction::Restart);
     Ok(())
 }
@@ -399,7 +401,7 @@ mod tests {
         assert!(state.normal_exit_allowed(false));
         assert!(!state.normal_exit_allowed(true));
         assert!(state.begin_download());
-        assert!(!state.transition(0, super::STOPPING)); // mode restart
+        assert!(state.claim_restart().is_err());
         assert!(state.claim());
         assert!(!state.claim());
         state.release(); // dismissed prompt leaves the download reserved
@@ -412,6 +414,22 @@ mod tests {
         assert!(state.stopping());
         assert!(state.normal_exit_allowed(false));
         assert!(!state.update_exit_allowed());
+    }
+
+    #[cfg(feature = "managed-portable")]
+    #[test]
+    fn download_cannot_override_a_close_prompt_or_mode_restart() {
+        for prepared in [false, true] {
+            let state = CloseState::default();
+            assert!(state.begin_download());
+            assert!(state.claim());
+            assert!(!state.finish_download(prepared));
+            assert!(state.claim_restart().is_err());
+            state.release();
+            assert!(state.claim_restart().is_ok());
+            assert!(!state.begin_download());
+            assert!(state.claim_restart().is_err());
+        }
     }
 
     #[cfg(feature = "managed-portable")]

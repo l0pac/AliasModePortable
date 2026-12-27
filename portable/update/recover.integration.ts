@@ -594,10 +594,27 @@ test("feed lease serializes downloads without blocking launches, drain refuses m
   await withFeedLease(root, async () => {});
 });
 
-test("revocations expiring while waiting for the GUI prevent the first copy", () => {
-  const { root, opts } = signedFixture();
-  expect(() => apply(opts, () => { opts.nowMs = Date.parse(TEST_EXPIRES_ISO); }))
-    .toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
+test("both inventories retry vanished WebView children, expired revocations still prevent the first copy", () => {
+  const { root, opts, client } = signedFixture();
+  const temp = join(client.dataDir, "cache.tmp");
+  const plain = fs.plain;
+  let vanished = 0;
+  fs.plain = (path, dir) => {
+    if (path === temp) {
+      unlinkSync(temp); // after readdir, immediately before GetFileAttributesW
+      vanished++;
+    }
+    return plain(path, dir);
+  };
+  try {
+    writeFileSync(temp, "");
+    expect(() => apply(opts, () => {
+      expect(vanished).toBe(1);
+      writeFileSync(temp, "");
+      opts.nowMs = Date.parse(TEST_EXPIRES_ISO);
+    })).toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
+    expect(vanished).toBe(2);
+  } finally { fs.plain = plain; }
   expect(fs.exists(join(root, block))).toBe(false);
   expect(fs.exists(join(root, "update-work"))).toBe(false);
 });

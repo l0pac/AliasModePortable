@@ -982,7 +982,8 @@ pub fn run() {
                 }
             } else if code.is_none() || code == Some(0) {
                 let close = app.state::<Arc<shutdown::CloseState>>();
-                let service_window = app.get_webview_window("main")
+                let service_window = app
+                    .get_webview_window("main")
                     .zip(app.try_state::<sidecar::SidecarSupervisor>());
                 if close.normal_exit_allowed(service_window.is_some()) {
                     exit_code.store(0, Ordering::Release);
