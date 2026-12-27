@@ -1,3 +1,5 @@
+import { portableResult } from "./portable-update.ts";
+
 export type DesktopUpdateFailureReason =
   | "browserCleanup"
   | "installerLaunch"
@@ -5,6 +7,7 @@ export type DesktopUpdateFailureReason =
   | "startupMismatch";
 
 export type DesktopUpdateResult =
+  | { state: "portable"; kind: "apply" | "rollback"; result: "committed" | "restored"; reason: string | null }
   | { state: "succeeded"; fromVersion: string; version: string }
   | { state: "installedRelaunchUnconfirmed"; version: string }
   | {
@@ -37,6 +40,11 @@ export function parseDesktopUpdateResult(value: unknown): DesktopUpdateResult | 
     throw new Error("AliasMode returned an invalid update result.");
   }
   const result = value as Record<string, unknown>;
+  if (result.state === "portable" && (result.kind === "apply" || result.kind === "rollback") &&
+    (result.result === "committed" || result.result === "restored")) {
+    return { state: "portable", kind: result.kind, result: result.result,
+      reason: typeof result.reason === "string" ? result.reason : null };
+  }
   if (
     result.state === "succeeded" &&
     isVersion(result.fromVersion) &&
@@ -84,6 +92,7 @@ export function updateSuccessAlreadyShown(result: DesktopUpdateResult | null, sh
 }
 
 export function describeDesktopUpdateResult(result: DesktopUpdateResult, t: (key: string, values?: Record<string, string>) => string): DesktopUpdateResultSummary {
+  if (result.state === "portable") return portableResult(result, t);
   if (result.state === "succeeded") {
     return {
       tone: "success",

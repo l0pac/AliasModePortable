@@ -1,3 +1,4 @@
+import { offlineNotice, parsePortableOffer, portableError, type PortableOffer } from "./portable-update.ts";
 import { Channel } from "@tauri-apps/api/core";
 // Bun 1.2.21 bundles a named `Fragment` import next to `<>` into an undefined `FragmentN` (blank page in
 // the installed app), so the keyed fragment uses another name.
@@ -1128,8 +1129,8 @@ function FingerprintSettings({
 
 type DesktopInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 type DesktopUpdateStatus =
-  | { state: "upToDate"; currentVersion: string }
-  | { state: "available"; currentVersion: string; version: string; highlights: string[] };
+  | { state: "upToDate"; currentVersion: string; portable?: boolean }
+  | { state: "available"; currentVersion: string; version: string; highlights: string[]; portable?: PortableOffer };
 type DesktopUpdateProgress =
   | { phase: "preparing" | "reconnecting" | "verifying" | "closingBrowsers" | "installing" }
   | { phase: "downloading"; percent: number | null; downloadedBytes: number; totalBytes: number | null };
@@ -1198,7 +1199,7 @@ function parseDesktopUpdateStatus(value: unknown): DesktopUpdateStatus {
   if (!value || typeof value !== "object") throw new Error("AliasMode returned an invalid update status.");
   const status = value as Record<string, unknown>;
   if (status.state === "upToDate" && typeof status.currentVersion === "string") {
-    return { state: "upToDate", currentVersion: status.currentVersion };
+    return { state: "upToDate", currentVersion: status.currentVersion, portable: status.portable === true };
   }
   if (
     status.state === "available" &&
@@ -1211,6 +1212,7 @@ function parseDesktopUpdateStatus(value: unknown): DesktopUpdateStatus {
       currentVersion: status.currentVersion,
       version: status.version,
       highlights: status.highlights,
+      portable: status.portable === true ? parsePortableOffer(status) : undefined,
     };
   }
   throw new Error("AliasMode returned an invalid update status.");
@@ -1273,6 +1275,15 @@ function UpdateHighlights({ version, highlights }: { version: string; highlights
       <ul>{highlights.map((highlight) => <li key={highlight}>{highlight}</li>)}</ul>
     </details>
   );
+}
+
+function PortableDetails({ offer }: { offer: PortableOffer }) {
+  const { t } = useTranslation();
+  return <div style={{ overflowWrap: "anywhere" }}>
+    <span>{t("Portable build {build}, {size} MB", { build: String(offer.build), size: String(Math.ceil(offer.size / 1e6)) })}</span>
+    <div className="mono">SHA-256 {offer.sha256}</div>
+    <span>{t(offlineNotice)}</span>
+  </div>;
 }
 
 function DesktopUpdateProgressView({ progress }: { progress: DesktopUpdateProgress }) {
@@ -1587,6 +1598,7 @@ function App() {
   const [desktopUpdateChecking, setDesktopUpdateChecking] = useState(false);
   const [desktopUpdateInstalling, setDesktopUpdateInstalling] = useState(false);
   const [desktopUpdateProgress, setDesktopUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
+  const [portableMode, setPortableMode] = useState(false);
   const [desktopUpdateErr, setDesktopUpdateErr] = useState<string | null>(null);
   const [closeToTray, setCloseToTray] = useState<"ask" | "tray" | "quit" | null>(null);
   const [logDir, setLogDir] = useState<string | undefined>(undefined);
@@ -1950,6 +1962,15 @@ function App() {
     finally { setTeamBusy(false); }
   };
 
+  const updateError = (error: unknown, manual = true) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith("portable:")) {
+      setPortableMode(true);
+      setDesktopUpdate(null);
+      setDesktopUpdateErr(portableError(message.slice(9)));
+    } else if (manual) setDesktopUpdateErr(message);
+  };
+
   const checkDesktopUpdate = async (manual: boolean) => {
     const invoke = desktopInvoke();
     if (!invoke) {
@@ -1959,9 +1980,11 @@ function App() {
     setDesktopUpdateChecking(true);
     if (manual) setDesktopUpdateErr(null);
     try {
-      setDesktopUpdate(parseDesktopUpdateStatus(await invoke("check_for_updates")));
+      const status = parseDesktopUpdateStatus(await invoke("check_for_updates"));
+      if (status.portable) setPortableMode(true);
+      setDesktopUpdate(status);
     } catch (error) {
-      if (manual) setDesktopUpdateErr(error instanceof Error ? error.message : String(error));
+      updateError(error, manual);
     } finally {
       setDesktopUpdateChecking(false);
     }
@@ -1987,9 +2010,14 @@ function App() {
     setDesktopUpdateProgress({ phase: "preparing" });
     setDesktopUpdateErr(null);
     try {
-      await invoke("update_now", { onProgress });
+      if (desktopUpdate.portable) {
+        const { digest, sha256 } = desktopUpdate.portable;
+        await invoke("update_now", { onProgress, pin: { digest, sha256 } });
+      } else {
+        await invoke("update_now", { onProgress });
+      }
     } catch (error) {
-      setDesktopUpdateErr(error instanceof Error ? error.message : String(error));
+      updateError(error);
       setDesktopUpdateProgress(null);
       setDesktopUpdateInstalling(false);
     }
@@ -2679,7 +2707,7 @@ function App() {
         if (result?.state === "succeeded") writePref(UPDATE_SUCCESS_SHOWN_KEY, result.version);
       })
       .catch((error) => {
-        if (active) setDesktopUpdateErr(error instanceof Error ? error.message : String(error));
+        if (active) updateError(error);
       });
     return () => { active = false; };
   }, []);
@@ -4948,11 +4976,18 @@ function App() {
           </button>
         </div>
       )}
+      {portableMode && desktopUpdateErr && !desktopUpdate && (
+        <div className="update-banner update-result warning" role="alert">
+          <div className="update-copy"><strong>{t(desktopUpdateErr)}</strong><span>{t(offlineNotice)}</span></div>
+          <button type="button" className="update-result-dismiss" aria-label={t("Dismiss last update result")} onClick={() => setDesktopUpdateErr(null)}><Icon name="close" /></button>
+        </div>
+      )}
       {desktopUpdate?.state === "available" && (
         <div className="update-banner">
           <Icon name="import" />
           <div className="update-copy">
             <span role="status"><strong>{t("AliasMode {version} is available.", { version: desktopUpdate.version })}</strong> {t("The update will save active browsers and restart the app.")}</span>
+            {desktopUpdate.portable && <PortableDetails offer={desktopUpdate.portable} />}
             <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
             {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
             {desktopUpdateErr && <span className="modal-err" role="alert">{t(desktopUpdateErr)}</span>}
@@ -5614,10 +5649,12 @@ function App() {
             {desktopUpdate?.state === "available" && (
               <>
                 <p role="status">{t("Version {version} is ready. Active browsers will be saved and closed.", { version: desktopUpdate.version })}</p>
+                {desktopUpdate.portable && <PortableDetails offer={desktopUpdate.portable} />}
                 <UpdateHighlights version={desktopUpdate.version} highlights={desktopUpdate.highlights} />
               </>
             )}
-            {!desktopUpdate && !desktopUpdateChecking && <p>{t("AliasMode checks for updates when it starts.")}</p>}
+            {portableMode && desktopUpdate?.state !== "available" && <p>{t(offlineNotice)}</p>}
+            {!desktopUpdate && !desktopUpdateChecking && !desktopUpdateErr && <p>{t("AliasMode checks for updates when it starts.")}</p>}
             {desktopUpdateProgress && <DesktopUpdateProgressView progress={desktopUpdateProgress} />}
             {desktopUpdateErr && <div className="modal-err" role="alert">{t(desktopUpdateErr)}</div>}
             <div className="update-actions">
