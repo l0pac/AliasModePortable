@@ -18,6 +18,7 @@ import { journal as idleJournal, pointer as managedPointer } from "../managed-co
 import managedMarker from "../managed-marker.json";
 import {
   assertUpgradeAllowed,
+  buildForkReleaseIdentity,
   compareSemVer,
   FORK_PRODUCT,
   FORK_PUBLISHER,
@@ -40,7 +41,7 @@ import {
 } from "./release.ts";
 import { embeddedTrust, parseAndValidateTrustConfig, type TrustConfigInput, type ValidatedTrustConfig } from "./trust.ts";
 import { advanceRevocationFloor, materializeVerifiedApp, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
-import { createPortableTestHostFs } from "./windows.ts";
+import { createPortableTestHostFs, type HostFs } from "./windows.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -196,6 +197,17 @@ function buildSyntheticCleanManagedRoot(baseDir: string, appVersion = "0.1.0-bet
   writeFileSync(join(appDir, "aliasmode-mcp.exe"), syntheticPeX64({ subsystem: 3 }));
   const extra = multiChunkBytes > 0 ? Buffer.alloc(multiChunkBytes, 0x5a) : undefined;
   writeFileSync(join(appDir, "aliasmode-sidecar.exe"), syntheticPeX64({ subsystem: 3, extraPayload: extra }));
+  writeFileSync(
+    join(appDir, FORK_RELEASE_FILE),
+    JSON.stringify(buildForkReleaseIdentity({
+      channel: TEST_CHANNEL,
+      appVersion,
+      forkBuild: 2,
+      gitRevision: TEST_GIT_SHA,
+      minRevocationSequence: 1,
+      publishedAt: TEST_NOW_ISO,
+    })),
+  );
   const firefoxBin = syntheticPeX64({ subsystem: 2 });
   writeFileSync(join(appDir, "firefox", "aliasmode.exe"), firefoxBin);
   writeFileSync(join(appDir, "playwright", "node", "node.exe"), syntheticPeX64({ subsystem: 3 }));
@@ -403,7 +415,7 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       outputDir: out1,
       channel: TEST_CHANNEL,
       appVersion: "0.1.0-beta.81",
-      forkBuild: 1,
+      forkBuild: 2,
       gitRevision: TEST_GIT_SHA,
       publishedAt: TEST_NOW_ISO,
       minRevocationSequence: 1,
@@ -415,7 +427,7 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       outputDir: out2,
       channel: TEST_CHANNEL,
       appVersion: "0.1.0-beta.81",
-      forkBuild: 1,
+      forkBuild: 2,
       gitRevision: TEST_GIT_SHA,
       publishedAt: TEST_NOW_ISO,
       minRevocationSequence: 1,
@@ -487,8 +499,74 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       host,
     });
 
+    // Release commands reject redirected output parents before creating any file.
+    const outputTarget = join(base, "redirected-output-target");
+    const outputJunction = join(base, "redirected-output");
+    mkdirSync(outputTarget);
+    symlinkSync(outputTarget, outputJunction, "junction");
+    expectCode(
+      () => createCanonicalRevocationFile({
+        outputPath: join(outputJunction, "revocations.json"),
+        channel: TEST_CHANNEL,
+        sequence: 1,
+        issuedAt: TEST_ISSUED_ISO,
+        expiresAt: TEST_EXPIRES_ISO,
+        host,
+      }),
+      "UNSAFE_PATH",
+    );
+    expectCode(
+      () => signPinnedArtifact({
+        kind: "manifest",
+        artifactPath: pack1.manifestPath,
+        expectedSha256: pack1.manifestSha256,
+        privateKey: keys.releaseKey.pair.privateKey,
+        outputSigPath: join(outputJunction, "manifest.sig"),
+        host,
+      }),
+      "UNSAFE_PATH",
+    );
+    expectCode(
+      () => packManagedRelease({
+        sourceManagedRoot: src1.root,
+        outputDir: join(outputJunction, "bundle"),
+        channel: TEST_CHANNEL,
+        appVersion: "0.1.0-beta.81",
+        forkBuild: 2,
+        gitRevision: TEST_GIT_SHA,
+        publishedAt: TEST_NOW_ISO,
+        minRevocationSequence: 1,
+        expectedFirefoxSha256: src1.firefoxSha,
+        host,
+      }),
+      "UNSAFE_PATH",
+    );
+    expect(readdirSync(outputTarget)).toEqual([]);
+
     const clientCopy = join(base, "client");
     cpSync(src1.root, clientCopy, { recursive: true });
+    const installedIdentityPath = join(clientCopy, "sets", src1.activeKey, "app", FORK_RELEASE_FILE);
+    writeFileSync(installedIdentityPath, JSON.stringify(buildForkReleaseIdentity({
+      channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 1, gitRevision: TEST_GIT_SHA,
+      minRevocationSequence: 1, publishedAt: TEST_NOW_ISO,
+    })));
+    const installedIdentityBytes = readFileSync(installedIdentityPath);
+    rmSync(installedIdentityPath);
+    expectCode(
+      () => verifyUpdatePackage({
+        rootPath: clientCopy,
+        manifestPath: pack1.manifestPath,
+        manifestSigPath: manifestSig.sigPath,
+        packagePath: pack1.packagePath,
+        revocationPath: rev1.revocationPath,
+        revocationSigPath: rev1Sig.sigPath,
+        nowMs: TEST_NOW_MS,
+        trust: keys.trust,
+        host,
+      }),
+      "INVALID_INSTALLED_ROOT",
+    );
+    writeFileSync(installedIdentityPath, installedIdentityBytes);
 
     const report = verifyUpdatePackage({
       rootPath: clientCopy,
@@ -501,8 +579,8 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       trust: keys.trust,
       host,
     });
-    expect(report.installed.forkBuild).toBe(0);
-    expect(report.manifest.forkBuild).toBe(1);
+    expect(report.installed.forkBuild).toBe(1);
+    expect(report.manifest.forkBuild).toBe(2);
     expect(report.manifest.launcherProtocol).toBe(MANAGED_LAUNCHER_PROTOCOL);
 
     // Safe materialization into new staging directory
@@ -525,6 +603,39 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
     expect(readFileSync(join(materialized.stagingAppDir, "aliasmode-sidecar.exe"))).toEqual(
       readFileSync(join(src1.appDir, "aliasmode-sidecar.exe")),
     );
+
+    // Same-size replacement after the package stream closes must be caught from staging disk bytes.
+    let replacedWorker = false;
+    const stagingRaceHost: HostFs = {
+      ...host,
+      plain(path, directory) {
+        if (!replacedWorker && !directory && path.includes(".update-stage-") && path.endsWith(join("playwright", "worker.mjs"))) {
+          const bytes = readFileSync(path);
+          bytes[0] = bytes[0]! ^ 1;
+          writeFileSync(path, bytes);
+          replacedWorker = true;
+        }
+        return host.plain(path, directory);
+      },
+    };
+    const raceStage = join(stagingRoot, "11111111111111111111111111111111");
+    expectCode(
+      () => materializeVerifiedApp({
+        rootPath: clientCopy,
+        manifestPath: pack1.manifestPath,
+        manifestSigPath: manifestSig.sigPath,
+        packagePath: pack1.packagePath,
+        revocationPath: rev1.revocationPath,
+        revocationSigPath: rev1Sig.sigPath,
+        stagingPairDir: raceStage,
+        nowMs: TEST_NOW_MS,
+        trust: keys.trust,
+        host: stagingRaceHost,
+      }),
+      "FILE_HASH_MISMATCH",
+    );
+    expect(replacedWorker).toBe(true);
+    expect(existsSync(raceStage)).toBe(false);
 
     // Tampered package byte fails verification AND leaves zero staging directories/temp files
     const tamperedPkg = join(base, pack1.manifest.package.fileName);
@@ -558,6 +669,14 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
     const src = buildSyntheticCleanManagedRoot(join(base, "src"), "0.1.0-beta.81");
     const client = join(base, "client");
     cpSync(src.root, client, { recursive: true });
+    writeFileSync(join(client, "sets", src.activeKey, "app", FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
+      channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 1, gitRevision: TEST_GIT_SHA,
+      minRevocationSequence: 1, publishedAt: TEST_NOW_ISO,
+    })));
+    writeFileSync(join(src.appDir, FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
+      channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 2, gitRevision: TEST_GIT_SHA,
+      minRevocationSequence: 2, publishedAt: TEST_NOW_ISO,
+    })));
 
     const bundleDir = join(base, "bundle");
     const packed = packManagedRelease({
@@ -703,7 +822,7 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
           trust: otherChannelKeys.trust,
           host,
         }),
-      "KEY_UNTRUSTED",
+      "CHANNEL_MISMATCH",
     );
 
     // 5. Release revocation (sequence 3 revokes forkBuild 2) -> RELEASE_REVOKED
@@ -741,14 +860,32 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
     );
 
     // 6. Persist sequence 3 floor, then attempt rollback to sequence 2 & equivocation at sequence 3 & dropped entry at sequence 4
+    const expectedVerifiedRevocationBytes = readFileSync(revRel.revocationPath);
+    let changedRevocationSource = false;
+    const changingSourceHost: HostFs = {
+      ...host,
+      readSmallFile(path, maxBytes) {
+        const bytes = host.readSmallFile(path, maxBytes);
+        if (!changedRevocationSource && path === revRel.revocationPath) {
+          changedRevocationSource = true;
+          writeFileSync(path, Buffer.from("changed after verified read"));
+        }
+        return bytes;
+      },
+    };
     advanceRevocationFloor({
       rootPath: client,
       revocationPath: revRel.revocationPath,
       revocationSigPath: revRelSig.sigPath,
       nowMs: TEST_NOW_MS,
       trust: keys.trust,
-      host,
+      host: changingSourceHost,
     });
+    expect(changedRevocationSource).toBe(true);
+    const persistedFloor = JSON.parse(readFileSync(join(client, "revocation-state.json"), "utf8")) as {
+      revocationJson: string;
+    };
+    expect(Buffer.from(persistedFloor.revocationJson, "utf8")).toEqual(expectedVerifiedRevocationBytes);
     expectCode(
       () =>
         verifyUpdatePackage({
@@ -837,6 +974,10 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
     );
 
     const bundle3 = join(base, "bundle3");
+    writeFileSync(join(src.appDir, FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
+      channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 3, gitRevision: TEST_GIT_SHA,
+      minRevocationSequence: 4, publishedAt: TEST_NOW_ISO,
+    })));
     const packed3 = packManagedRelease({
       sourceManagedRoot: src.root,
       outputDir: bundle3,

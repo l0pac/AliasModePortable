@@ -31,6 +31,7 @@ export interface HostFs {
   readSmallFile(path: string, maxBytes: number): Buffer;
   availableBytes(dir: string): number;
   atomicWrite(path: string, bytes: Uint8Array | string): void;
+  withGateLock<T>(root: string, action: () => T): T;
   publishDirectory(tempDir: string, finalDir: string): void;
   removeStagingTree(root: string): void;
 }
@@ -48,6 +49,8 @@ function loadKernel32() {
     GetFileAttributesW: { args: ["ptr"], returns: "u32" },
     GetDriveTypeW: { args: ["ptr"], returns: "u32" },
     GetVolumeInformationW: { args: ["ptr", "ptr", "u32", "ptr", "ptr", "ptr", "ptr", "u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr"], returns: "i64" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
     MoveFileExW: { args: ["ptr", "ptr", "u32"], returns: "i32" },
     FindFirstStreamW: { args: ["ptr", "i32", "ptr", "u32"], returns: "i64" },
     FindNextStreamW: { args: ["i64", "ptr"], returns: "i32" },
@@ -223,6 +226,15 @@ export const windowsHostFs: HostFs = {
     // MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING (8 | 1 = 9)
     requireUpdate(win().MoveFileExW(wide(temp), wide(dest), 9) !== 0, "UNSAFE_PATH", "Atomic MoveFileExW failed");
   },
+  withGateLock<T>(root: string, action: () => T): T {
+    const physicalRoot = windowsPhysicalPath(root, true);
+    const gatePath = join(physicalRoot, "gate.lock");
+    windowsPlain(gatePath, false);
+    const k32 = win();
+    const handle = k32.CreateFileW(wide(gatePath), 0x80000000, 0, null, 3, 0x00200000, null);
+    requireUpdate(handle !== -1n, "UNSAFE_PATH", "Portable gate is busy");
+    try { return action(); } finally { k32.CloseHandle(handle); }
+  },
   publishDirectory(tempDir: string, finalDir: string) {
     windowsPlain(tempDir, true);
     requireUpdate(!this.exists(finalDir), "UNSAFE_PATH", "Target staging directory already exists");
@@ -238,6 +250,7 @@ export const windowsHostFs: HostFs = {
 };
 
 export function createPortableTestHostFs(): HostFs {
+  const gateLocks = new Set<string>();
   function plain(targetPath: string, directory: boolean): number {
     assertNoWindowsAdsSyntax(targetPath);
     const st = lstatSync(targetPath);
@@ -297,6 +310,14 @@ export function createPortableTestHostFs(): HostFs {
         closeSync(fd);
       }
       renameSync(temp, dest);
+    },
+    withGateLock<T>(root: string, action: () => T): T {
+      const physicalRoot = physicalPath(root, true);
+      const key = join(physicalRoot, "gate.lock");
+      plain(key, false);
+      requireUpdate(!gateLocks.has(key), "UNSAFE_PATH", "Portable gate is busy");
+      gateLocks.add(key);
+      try { return action(); } finally { gateLocks.delete(key); }
     },
     publishDirectory(tempDir: string, finalDir: string) {
       plain(tempDir, true);

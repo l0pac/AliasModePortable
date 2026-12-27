@@ -6,6 +6,7 @@ import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepa
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { initialize } from "../portable/managed.ts";
 import { compileUpdater } from "../portable/update/compile.ts";
+import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "../portable/update/contract.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const managed = process.argv.includes("--managed");
@@ -32,6 +33,24 @@ async function assemble(destination: string, profile: "debug" | "release", updat
   const stage = mkdtempSync(join(parent, ".portable-build-"));
   const app = join(managed ? initialize(stage) : stage, "app");
   mkdirSync(app);
+  if (managed) {
+    const packageVersion = (JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { version: string }).version;
+    const revision = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+    if (revision.exitCode !== 0) throw new Error("Cannot identify source revision for managed build");
+    const gitRevision = revision.stdout.toString("utf8").trim();
+    const forkBuild = Number(process.env.ALIASMODE_FORK_BUILD ?? "1");
+    const minRevocationSequence = Number(process.env.ALIASMODE_MIN_REVOCATION_SEQUENCE ?? "1");
+    const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const identity = buildForkReleaseIdentity({
+      channel: process.env.ALIASMODE_FORK_CHANNEL ?? "test-local",
+      appVersion: packageVersion,
+      forkBuild,
+      gitRevision,
+      minRevocationSequence,
+      publishedAt,
+    });
+    writeFileSync(join(app, FORK_RELEASE_FILE), JSON.stringify(identity), { flag: "wx" });
+  }
   const copy = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe"]) copy(join(target, file), join(app, file));
   copy(join(resources, "firefox"), join(app, "firefox"));

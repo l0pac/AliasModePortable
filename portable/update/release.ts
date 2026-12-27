@@ -10,7 +10,7 @@
  */
 import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { firefoxSha256, marker as portableMarkerName } from "../layout.ts";
 import { journal as expectedIdleJournal } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
@@ -268,10 +268,10 @@ export function packManagedRelease(options: PackManagedReleaseOptions): PackedMa
   );
 
   const outResolved = resolve(options.outputDir);
-  if (!host.exists(outResolved)) {
-    mkdirSync(outResolved, { recursive: true });
-  }
-  const outDir = host.physicalPath(outResolved, true);
+  const outParent = host.physicalPath(dirname(outResolved), true);
+  const outCandidate = join(outParent, basename(outResolved));
+  if (!host.exists(outCandidate)) mkdirSync(outCandidate);
+  const outDir = host.physicalPath(outCandidate, true);
   requireUpdate(readdirSync(outDir).length === 0, "INVALID_ARGUMENTS", "Release output directory must be empty");
 
   const sourceEntries = collectCleanAppEntries(appDir, forkReleaseBytes, host);
@@ -354,10 +354,11 @@ export function createCanonicalRevocationFile(
   });
 
   const outResolved = resolve(options.outputPath);
-  requireUpdate(!host.exists(outResolved), "INVALID_ARGUMENTS", "Revocation output file already exists");
+  const outParent = host.physicalPath(dirname(outResolved), true);
+  const physicalOut = join(outParent, basename(outResolved));
+  requireUpdate(!host.exists(physicalOut), "INVALID_ARGUMENTS", "Revocation output file already exists");
   const bytes = Buffer.from(JSON.stringify(revocation), "utf8");
-  writeCanonicalNewFile(outResolved, bytes);
-  const physicalOut = host.physicalPath(outResolved, false);
+  writeCanonicalNewFile(physicalOut, bytes);
   return {
     revocation,
     revocationPath: physicalOut,
@@ -399,6 +400,10 @@ export function signPinnedArtifact(options: {
   const host = options.host ?? windowsHostFs;
   host.assertPlatform();
   requireUpdate(isSha256Hex(options.expectedSha256), "INVALID_ARGUMENTS", "expectedSha256 must be a 64-char lowercase hex SHA-256");
+  const outResolved = resolve(options.outputSigPath);
+  const outParent = host.physicalPath(dirname(outResolved), true);
+  const physicalOut = join(outParent, basename(outResolved));
+  requireUpdate(!host.exists(physicalOut), "INVALID_ARGUMENTS", "Signature output file already exists");
 
   const maxBytes = options.kind === "manifest" ? MAX_METADATA_BYTES : MAX_REVOCATION_BYTES;
   const payloadBytes = host.readSmallFile(options.artifactPath, maxBytes);
@@ -418,9 +423,6 @@ export function signPinnedArtifact(options: {
     domain = REVOCATION_DOMAIN;
   }
 
-  const outResolved = resolve(options.outputSigPath);
-  requireUpdate(!host.exists(outResolved), "INVALID_ARGUMENTS", "Signature output file already exists");
-
   const { privateKey, keyId } = deriveEd25519KeyIdentity(options.privateKey);
   const rawSig = sign(null, signingMessage(domain, payloadBytes), privateKey);
   requireUpdate(rawSig.byteLength === 64, "SIGNATURE_INVALID", "Invalid Ed25519 signature length");
@@ -433,10 +435,10 @@ export function signPinnedArtifact(options: {
     payloadSha256: actualSha256,
     signature: rawSig.toString("hex"),
   };
-  writeCanonicalNewFile(outResolved, Buffer.from(JSON.stringify(detached), "utf8"));
+  writeCanonicalNewFile(physicalOut, Buffer.from(JSON.stringify(detached), "utf8"));
   return {
     signature: detached,
-    sigPath: host.physicalPath(outResolved, false),
+    sigPath: host.physicalPath(physicalOut, false),
   };
 }
 

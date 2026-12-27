@@ -4,7 +4,7 @@
  * and the future Stage 4 journaled transaction installer.
  * Client-safe: never executes candidate code and contains zero private-key APIs.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, writeSync } from "node:fs";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
@@ -73,6 +73,9 @@ export interface VerifiedRevocation {
   signerKeyId: string;
   payloadSha256: string;
   revokedKeyIds: ReadonlySet<string>;
+  /** Exact source bytes covered by the successful signature decision. */
+  revocationBytes: Buffer;
+  signatureBytes: Buffer;
 }
 
 export interface VerifiedUpdateReport {
@@ -247,6 +250,8 @@ export function inspectInstalledManagedRoot(
     forkBuild = releaseIdentity.forkBuild;
     gitRevision = releaseIdentity.gitRevision;
     installedMinRevSeq = releaseIdentity.minRevocationSequence;
+  } else {
+    throw new UpdateRefusal("INVALID_INSTALLED_ROOT", "Managed app is missing required fork-release.json");
   }
 
   let minSequence = Math.max(trust?.minRevocationSequence ?? 1, installedMinRevSeq);
@@ -363,6 +368,8 @@ export function verifyRevocationBundle(
     signerKeyId: signature.keyId,
     payloadSha256,
     revokedKeyIds,
+    revocationBytes: Buffer.from(revBytes),
+    signatureBytes: Buffer.from(sigBytes),
   };
 }
 
@@ -391,20 +398,13 @@ function peekForForeignInstaller(filePath: string): void {
   }
 }
 
-export function verifyUpdatePackage(options: VerifyUpdateOptions): VerifiedUpdateReport {
-  const host = options.host ?? windowsHostFs;
-  host.assertPlatform();
+function verifyUpdatePackageAfterRevocation(
+  options: VerifyUpdateOptions,
+  installed: InstalledManagedState,
+  revocation: VerifiedRevocation,
+  host: HostFs,
+): VerifiedUpdateReport {
   const trust = options.trust ?? embeddedTrust();
-  const nowMs = options.nowMs ?? Date.now();
-
-  const installed = inspectInstalledManagedRoot(options.rootPath, trust, host);
-  const revocation = verifyRevocationBundle(
-    { revocationPath: options.revocationPath, revocationSigPath: options.revocationSigPath },
-    trust,
-    installed.revocationFloor,
-    nowMs,
-    host,
-  );
 
   const manifestBytes = host.readSmallFile(options.manifestPath, MAX_METADATA_BYTES);
   const manifestSigBytes = host.readSmallFile(options.manifestSigPath, MAX_SIGNATURE_BYTES);
@@ -516,6 +516,55 @@ export function verifyUpdatePackage(options: VerifyUpdateOptions): VerifiedUpdat
   };
 }
 
+/** Pure check for callers that do not need to advance the durable revocation floor. */
+export function verifyUpdatePackage(options: VerifyUpdateOptions): VerifiedUpdateReport {
+  const host = options.host ?? windowsHostFs;
+  host.assertPlatform();
+  const trust = options.trust ?? embeddedTrust();
+  const installed = inspectInstalledManagedRoot(options.rootPath, trust, host);
+  const revocation = verifyRevocationBundle(
+    { revocationPath: options.revocationPath, revocationSigPath: options.revocationSigPath },
+    trust,
+    installed.revocationFloor,
+    options.nowMs ?? Date.now(),
+    host,
+  );
+  return verifyUpdatePackageAfterRevocation(options, installed, revocation, host);
+}
+
+function persistVerifiedRevocation(installed: InstalledManagedState, verified: VerifiedRevocation, host: HostFs): void {
+  const persisted: PersistedRevocationState = {
+    schema: 1,
+    revocationJson: verified.revocationBytes.toString("utf8"),
+    signatureJson: verified.signatureBytes.toString("utf8"),
+  };
+  host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), JSON.stringify(persisted));
+}
+
+/** Caller must already hold root/gate.lock exclusively. Persists a valid revocation floor before checking the package. */
+export function verifyUpdatePackageUnderGate(options: VerifyUpdateOptions): VerifiedUpdateReport {
+  const host = options.host ?? windowsHostFs;
+  host.assertPlatform();
+  const trust = options.trust ?? embeddedTrust();
+  const installed = inspectInstalledManagedRoot(options.rootPath, trust, host);
+  const revocation = verifyRevocationBundle(
+    { revocationPath: options.revocationPath, revocationSigPath: options.revocationSigPath },
+    trust,
+    installed.revocationFloor,
+    options.nowMs ?? Date.now(),
+    host,
+  );
+  persistVerifiedRevocation(installed, revocation, host);
+  return verifyUpdatePackageAfterRevocation(options, installed, revocation, host);
+}
+
+/** Serializes check and floor advancement with managed launch and transaction gate users. */
+export function verifyUpdatePackageAndAdvanceRevocationFloor(options: VerifyUpdateOptions): VerifiedUpdateReport {
+  const host = options.host ?? windowsHostFs;
+  const root = host.physicalPath(options.rootPath, true);
+  return host.withGateLock(root, () => verifyUpdatePackageUnderGate({ ...options, rootPath: root, host }));
+}
+
 function verifyMaterializedInventory(appDir: string, expectedPaths: readonly string[], host: HostFs): void {
   const actualPaths: string[] = [];
   function walk(dir: string, prefix: string, depth: number) {
@@ -541,6 +590,19 @@ function verifyMaterializedInventory(appDir: string, expectedPaths: readonly str
     "PACKAGE_CORRUPT",
     "Materialized app inventory does not match signed manifest",
   );
+}
+
+function hashFileOnDisk(filePath: string): string {
+  const hash = createHash("sha256");
+  const fd = openSync(filePath, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    let count: number;
+    while ((count = readSync(fd, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, count));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): MaterializedStagingApp {
@@ -639,6 +701,15 @@ export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): 
       report.manifest.files.map((f) => f.path),
       host,
     );
+    for (const entry of report.manifest.files) {
+      const diskPath = join(tempAppDir, ...entry.path.split("/"));
+      host.plain(diskPath, false);
+      requireUpdate(
+        hashFileOnDisk(diskPath) === entry.sha256,
+        "FILE_HASH_MISMATCH",
+        `Materialized file SHA-256 mismatch for ${entry.path}`,
+      );
+    }
     for (const [relPath, req] of REQUIRED_NATIVE_BINARIES) {
       inspectPeFileOnDisk(join(tempAppDir, relPath), req, req.matchAppVersion ? report.manifest.appVersion : undefined);
     }
@@ -686,21 +757,17 @@ export function advanceRevocationFloor(
   const host = options.host ?? windowsHostFs;
   host.assertPlatform();
   const trust = options.trust ?? embeddedTrust();
-  const installed = inspectInstalledManagedRoot(options.rootPath, trust, host);
-  const verified = verifyRevocationBundle(
-    { revocationPath: options.revocationPath, revocationSigPath: options.revocationSigPath },
-    trust,
-    installed.revocationFloor,
-    options.nowMs ?? Date.now(),
-    host,
-  );
-  const revBytes = host.readSmallFile(options.revocationPath, MAX_REVOCATION_BYTES);
-  const sigBytes = host.readSmallFile(options.revocationSigPath, MAX_SIGNATURE_BYTES);
-  const persisted: PersistedRevocationState = {
-    schema: 1,
-    revocationJson: revBytes.toString("utf8"),
-    signatureJson: sigBytes.toString("utf8"),
-  };
-  host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), JSON.stringify(persisted));
-  return verified;
+  const root = host.physicalPath(options.rootPath, true);
+  return host.withGateLock(root, () => {
+    const installed = inspectInstalledManagedRoot(root, trust, host);
+    const verified = verifyRevocationBundle(
+      { revocationPath: options.revocationPath, revocationSigPath: options.revocationSigPath },
+      trust,
+      installed.revocationFloor,
+      options.nowMs ?? Date.now(),
+      host,
+    );
+    persistVerifiedRevocation(installed, verified, host);
+    return verified;
+  });
 }

@@ -7,7 +7,7 @@
 import { basename, dirname, join, resolve } from "node:path";
 import { MAX_METADATA_BYTES, parseUpdateManifest, requireUpdate, UpdateRefusal } from "./contract.ts";
 import { embeddedTrust } from "./trust.ts";
-import { inspectInstalledManagedRoot, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
+import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
 
 const UPDATER_EXE_NAME = "AliasModeUpdate.exe";
@@ -82,7 +82,7 @@ function runCheck(args: readonly string[]): void {
     revocationSigPath = resolve(rs);
   }
 
-  const report = verifyUpdatePackage({
+  const report = verifyUpdatePackageAndAdvanceRevocationFloor({
     rootPath,
     manifestPath,
     manifestSigPath,
@@ -133,14 +133,13 @@ function runCheckRevocations(args: readonly string[]): void {
     "INVALID_ARGUMENTS",
     "Usage: AliasModeUpdate.exe check-revocations --revocations <file> --revocations-sig <file>",
   );
-  const installed = inspectInstalledManagedRoot(rootPath, trust, windowsHostFs);
-  const verified = verifyRevocationBundle(
-    { revocationPath: resolve(rev), revocationSigPath: resolve(sig) },
+  const verified = advanceRevocationFloor({
+    rootPath,
+    revocationPath: resolve(rev),
+    revocationSigPath: resolve(sig),
     trust,
-    installed.revocationFloor,
-    Date.now(),
-    windowsHostFs,
-  );
+    host: windowsHostFs,
+  });
   console.log(
     JSON.stringify({
       ok: true,

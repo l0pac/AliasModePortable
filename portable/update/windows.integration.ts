@@ -33,7 +33,7 @@ import {
 import { join, resolve } from "node:path";
 import { firefoxSha256 } from "../layout.ts";
 import { compileUpdater } from "./compile.ts";
-import { FORK_PRODUCT, FORK_PUBLISHER, FORK_RELEASE_FILE, FORK_REPOSITORY, sha256Hex, UpdateRefusal } from "./contract.ts";
+import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_RELEASE_FILE, FORK_REPOSITORY, sha256Hex, UpdateRefusal } from "./contract.ts";
 import { deriveEd25519KeyIdentity } from "./release.ts";
 import { parseAndValidateTrustConfig, type TrustConfigInput } from "./trust.ts";
 import { materializeVerifiedApp } from "./verify.ts";
@@ -48,10 +48,13 @@ function snapshotCleanDist(root: string) {
   const current = readFileSync(join(root, "current.json"), "utf8");
   const journal = readFileSync(join(root, "journal.json"), "utf8");
   const marker = readFileSync(join(root, "aliasmode-portable.json"), "utf8");
+  const revocationState = existsSync(join(root, "revocation-state.json"))
+    ? readFileSync(join(root, "revocation-state.json"), "utf8")
+    : null;
   const pairRel = (JSON.parse(current) as { pair: string }).pair.replace("/", "\\");
   const dataEntries = readdirSync(join(root, pairRel, "data"));
   const launcherMtime = statSync(join(root, "AliasModePortable.exe")).mtimeMs;
-  return { entries, current, journal, marker, dataEntries, launcherMtime };
+  return { entries, current, journal, marker, revocationState, dataEntries, launcherMtime };
 }
 
 function isolatedEnv(sandboxDir: string, extras: Record<string, string> = {}): Record<string, string | undefined> {
@@ -145,13 +148,20 @@ test(
       // 1. Pack real managed-pife2 via standalone release.ts CLI (outside client)
       const bundleDir = join(scratch, "bundle-v1");
       const env = isolatedEnv(sandbox);
+      const localCopy = join(scratch, "Копия комплекта");
+      cpSync(SOURCE_MANAGED_BUILD, localCopy, { recursive: true, errorOnExist: true });
+      const initialPairRel = (JSON.parse(readFileSync(join(localCopy, "current.json"), "utf8")) as { pair: string }).pair;
+      const copiedReleasePath = join(localCopy, initialPairRel, "app", FORK_RELEASE_FILE);
+      writeFileSync(copiedReleasePath, JSON.stringify(buildForkReleaseIdentity({
+        channel, appVersion: "0.1.0-beta.81", forkBuild: 2, gitRevision, minRevocationSequence: 1, publishedAt,
+      })));
       const packRun = runExe(
         process.execPath,
         [
           "portable/update/release.ts",
           "pack",
           "--from",
-          SOURCE_MANAGED_BUILD,
+          localCopy,
           "--out-dir",
           bundleDir,
           "--channel",
@@ -159,7 +169,7 @@ test(
           "--app-version",
           "0.1.0-beta.81",
           "--fork-build",
-          "1",
+          "2",
           "--git-revision",
           gitRevision,
           "--published-at",
@@ -251,8 +261,17 @@ test(
       expect(signRevRun.exitCode).toBe(0);
 
       // 2. Create isolated local copy of managed-pife2 (with Cyrillic directory name)
-      const localCopy = join(scratch, "Копия комплекта");
-      cpSync(SOURCE_MANAGED_BUILD, localCopy, { recursive: true, errorOnExist: true });
+      writeFileSync(
+        copiedReleasePath,
+        JSON.stringify(buildForkReleaseIdentity({
+          channel,
+          appVersion: "0.1.0-beta.81",
+          forkBuild: 1,
+          gitRevision,
+          minRevocationSequence: 1,
+          publishedAt,
+        })),
+      );
       const updaterExe = join(localCopy, "AliasModeUpdate.exe");
 
       // 3. Normal keyless compiled AliasModeUpdate.exe MUST refuse all update operations
@@ -275,7 +294,6 @@ test(
       // 4. Recompile AliasModeUpdate.exe with build-time test trust & isolated test channel
       rmSync(updaterExe);
       await compileUpdater(REPO_ROOT, updaterExe, { trustFilePath: trustFile });
-      const copyBeforeCheck = snapshotCleanDist(localCopy);
 
       const statusOk = runExe(updaterExe, ["status"], sandbox, env);
       expect(statusOk.exitCode).toBe(0);
@@ -283,8 +301,18 @@ test(
         ok: true,
         mode: "status",
         channel,
-        installed: { appVersion: "0.1.0-beta.81", forkBuild: 0, launcherProtocol: 2 },
+        installed: { appVersion: "0.1.0-beta.81", forkBuild: 1, launcherProtocol: 2 },
       });
+
+      const competingRevocationCheck = windowsHostFs.withGateLock(localCopy, () => runExe(
+        updaterExe,
+        ["check-revocations", "--revocations", rev1Path, "--revocations-sig", rev1SigPath],
+        sandbox,
+        env,
+      ));
+      expect(competingRevocationCheck.exitCode).toBe(1);
+      expect(JSON.parse(competingRevocationCheck.stderr).code).toBe("UNSAFE_PATH");
+      expect(existsSync(join(localCopy, "revocation-state.json"))).toBe(false);
 
       const revOk = runExe(
         updaterExe,
@@ -295,6 +323,7 @@ test(
       expect(revOk.exitCode).toBe(0);
       expect(JSON.parse(revOk.stdout)).toMatchObject({ ok: true, sequence: 1 });
 
+      const copyBeforeCheck = snapshotCleanDist(localCopy);
       const checkOk = runExe(updaterExe, ["check", "--bundle-dir", bundleDir], sandbox, env);
       expect(checkOk.exitCode).toBe(0);
       expect(JSON.parse(checkOk.stdout)).toMatchObject({
@@ -303,13 +332,13 @@ test(
         channel,
         candidate: {
           appVersion: "0.1.0-beta.81",
-          forkBuild: 1,
+          forkBuild: 2,
           gitRevision,
           packageSha256: packedInfo.packageSha256,
           fileCount: 5553,
         },
       });
-      // Read-only guarantee: check did not touch current.json, journal.json, data/, or root files
+      // Package check did not change the already persisted floor, current pair, journal, or data.
       expect(snapshotCleanDist(localCopy)).toEqual(copyBeforeCheck);
 
       // Runtime CLI trust/install override attempts fail closed
@@ -369,7 +398,7 @@ test(
       // Real 1-byte tamper in manifest.json fails closed with SIGNATURE_INVALID
       const tamperedManifestPath = join(tamperedPkgDir, "manifest.json");
       const rawManifestText = readFileSync(packedInfo.manifestPath, "utf8");
-      writeFileSync(tamperedManifestPath, rawManifestText.replace('"forkBuild":1', '"forkBuild":2'));
+      writeFileSync(tamperedManifestPath, rawManifestText.replace('"forkBuild":2', '"forkBuild":3'));
       const tamperManifestRes = runExe(
         updaterExe,
         [
@@ -416,7 +445,7 @@ test(
       expect(adsRes.exitCode).toBe(1);
       expect(JSON.parse(adsRes.stderr).code).toBe("ADS_DETECTED");
 
-      // 6. Revoked release fails closed in compiled AliasModeUpdate.exe (RELEASE_REVOKED)
+      // 6. A rejected package still persists sequence 2 and blocks the older sequence 1.
       const rev2Path = join(scratch, "revocations-seq2.json");
       const rev2SigPath = join(scratch, "revocations-seq2.json.sig");
       const createRev2 = runExe(
@@ -434,8 +463,6 @@ test(
           publishedAt,
           "--expires-at",
           expiresAt,
-          "--revoke-release",
-          JSON.stringify({ forkBuild: 1, revokedAt: publishedAt, reason: "recalled build 1" }),
         ],
         REPO_ROOT,
         env,
@@ -473,7 +500,7 @@ test(
           "--manifest-sig",
           join(bundleDir, "manifest.json.sig"),
           "--package",
-          packedInfo.packagePath,
+          tamperedPkgPath,
           "--revocations",
           rev2Path,
           "--revocations-sig",
@@ -483,7 +510,24 @@ test(
         env,
       );
       expect(revokedRelRes.exitCode).toBe(1);
-      expect(JSON.parse(revokedRelRes.stderr).code).toBe("RELEASE_REVOKED");
+      expect(["PACKAGE_CORRUPT", "FILE_HASH_MISMATCH", "PACKAGE_HASH_MISMATCH"]).toContain(
+        JSON.parse(revokedRelRes.stderr).code,
+      );
+      const floorAfterRejectedPackage = JSON.parse(readFileSync(join(localCopy, "revocation-state.json"), "utf8")) as {
+        revocationJson: string;
+      };
+      expect(JSON.parse(floorAfterRejectedPackage.revocationJson).sequence).toBe(2);
+      const oldAfterRejectedPackage = runExe(
+        updaterExe,
+        [
+          "check", "--manifest", packedInfo.manifestPath, "--manifest-sig", join(bundleDir, "manifest.json.sig"),
+          "--package", packedInfo.packagePath, "--revocations", rev1Path, "--revocations-sig", rev1SigPath,
+        ],
+        sandbox,
+        env,
+      );
+      expect(oldAfterRejectedPackage.exitCode).toBe(1);
+      expect(JSON.parse(oldAfterRejectedPackage.stderr).code).toBe("REVOCATION_ROLLBACK");
 
       // 7. Revoked signing key fails closed in compiled AliasModeUpdate.exe (KEY_REVOKED)
       const compSigPath = join(scratch, "compromised-manifest.sig");
@@ -588,8 +632,8 @@ test(
           manifestPath: packedInfo.manifestPath,
           manifestSigPath: join(bundleDir, "manifest.json.sig"),
           packagePath: tamperedPkgPath,
-          revocationPath: rev1Path,
-          revocationSigPath: rev1SigPath,
+          revocationPath: rev3Path,
+          revocationSigPath: rev3SigPath,
           stagingPairDir: badStage,
           trust: validatedTrust,
           host: windowsHostFs,
@@ -603,8 +647,8 @@ test(
         manifestPath: packedInfo.manifestPath,
         manifestSigPath: join(bundleDir, "manifest.json.sig"),
         packagePath: packedInfo.packagePath,
-        revocationPath: rev1Path,
-        revocationSigPath: rev1SigPath,
+        revocationPath: rev3Path,
+        revocationSigPath: rev3SigPath,
         stagingPairDir: goodStage,
         trust: validatedTrust,
         host: windowsHostFs,
@@ -614,12 +658,13 @@ test(
         sha256Hex(readFileSync(join(materialized.stagingAppDir, "firefox", "aliasmode.exe"))),
       ).toBe(firefoxSha256);
 
-      // Simulate active pair having fork-release.json at forkBuild 1 -> re-checking forkBuild 1 is refused as downgrade!
+      // Simulate a later installed build to isolate the downgrade refusal from revocation.
       const activePairRel = (JSON.parse(readFileSync(join(localCopy, "current.json"), "utf8")) as { pair: string }).pair;
-      cpSync(
-        join(materialized.stagingAppDir, FORK_RELEASE_FILE),
-        join(localCopy, activePairRel, "app", FORK_RELEASE_FILE),
-      );
+      writeFileSync(join(localCopy, activePairRel, "app", FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
+        channel, appVersion: "0.1.0-beta.81", forkBuild: 3, gitRevision, minRevocationSequence: 1, publishedAt,
+      })));
+      cpSync(rev3Path, rev1Path, { force: true });
+      cpSync(rev3SigPath, rev1SigPath, { force: true });
       const sameBuildRes = runExe(updaterExe, ["check", "--bundle-dir", bundleDir], sandbox, env);
       expect(sameBuildRes.exitCode).toBe(1);
       expect(JSON.parse(sameBuildRes.stderr).code).toBe("VERSION_DOWNGRADE");
