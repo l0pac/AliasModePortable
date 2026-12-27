@@ -22,6 +22,9 @@ import {
 import { ProbeStillStopping, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
 
 function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | null, undo: Undo | null) {
+  // CreateProcessW requires a DOS working directory below MAX_PATH. Files
+  // inside it (including deeply nested browser data) use extended paths.
+  requireUpdate(join(root, "update-work").length < 260, "UNSAFE_PATH", "Probe working directory exceeds MAX_PATH");
   // Budget full old pair, migrated copy, independent activated copy,
   // isolated launchers, allocation overhead, migration scratch and reserve.
   const old = treeCost(pair);

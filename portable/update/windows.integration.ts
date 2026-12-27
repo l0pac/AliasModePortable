@@ -313,7 +313,7 @@ test(
         env,
       ));
       expect(competingRevocationCheck.exitCode).toBe(1);
-      expect(JSON.parse(competingRevocationCheck.stderr).code).toBe("UNSAFE_PATH");
+      expect(JSON.parse(competingRevocationCheck.stderr).code).toBe("FILE_BUSY");
       expect(existsSync(join(localCopy, "revocation-state.json"))).toBe(false);
 
       const revOk = runExe(

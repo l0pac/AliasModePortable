@@ -407,8 +407,12 @@ test("injected failure after copying cleans data and only records a sanitized co
 
 for (const committed of [false, true]) {
   test("interrupted rollback around durable commit, committed=" + committed, () => {
-    const { root, opts, client } = signedFixture();
-    advanceRevocationFloor(opts);
+    const { root, opts, client, revocations } = signedFixture();
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+    advanceRevocationFloor({ ...opts, nowMs: now, ...revocations(2, {
+      issuedAt: iso(now - 60000), expiresAt: iso(now + 86400000),
+    }) });
     const key = "d".repeat(32);
     const pair = join(root, "sets", client.activeKey);
     const backup = join(root, "undo-" + key);

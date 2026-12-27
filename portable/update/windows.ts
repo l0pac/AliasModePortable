@@ -293,7 +293,9 @@ export function runProbe(root: string, name: string, args: string[], expected: n
       "CANDIDATE_FAILED", "Cannot attach job");
     startup.writeBigUInt64LE(BigInt(ptr(list)), 104);
     const cmd = wide([exe, ...args].map(a => '"' + a + '"').join(" "));
-    requireUpdate(k.CreateProcessW(fileName(exe), cmd, null, null, 0, 0x08080400, env, wide(root), startup, info),
+    // Keep the loaded module name in DOS form for managed admission. Win32
+    // returns the exact spelling used here, including any device prefix.
+    requireUpdate(k.CreateProcessW(wide(exe), cmd, null, null, 0, 0x08080400, env, wide(root), startup, info),
       "CANDIDATE_FAILED", "Cannot start candidate");
     const handle = info.readBigInt64LE(0);
     k.CloseHandle(info.readBigInt64LE(8));
