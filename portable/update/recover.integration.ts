@@ -13,8 +13,8 @@ import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
 import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, record, recover } from "./recover.ts";
 import { copyTree, discard, inventory, treeHash } from "./tree.ts";
-import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
-import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
+import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, withFeedLease, runProbe } from "./windows.ts";
+import { buildForkReleaseIdentity, FORK_RELEASE_FILE, UpdateRefusal } from "./contract.ts";
 import { originFile, packageOrigin, readOrigin } from "./origin.ts";
 import { apply, checkUndo, decisionDigest, rollback } from "./transaction.ts";
 import {
@@ -548,4 +548,34 @@ test("candidate refuses orphan profiles, truncated files, stale WAL and an inval
       else process.env[k] = v;
     }
   }
+});
+
+test("feed lease serializes downloads without blocking launches, drain refuses missing confirmation", async () => {
+  const { root, opts, client } = signedFixture();
+  const old = treeHash(join(root, "sets", client.activeKey));
+  await withFeedLease(root, async () => {
+    fs.withGateLock(root, () => expect(fs.exists(join(root, block))).toBe(false));
+    await expect(withFeedLease(root, async () => {})).rejects.toMatchObject({ code: "FILE_BUSY" });
+    expect(() => apply(opts, app => {
+      expect(app).toBe(client.appDir);
+      expect(fs.exists(join(root, block))).toBe(true);
+      expect(() => fs.withGateLock(root, () => {})).toThrow("busy");
+      throw new UpdateRefusal("SHUTDOWN_FAILED", "synthetic");
+    })).toThrow("synthetic");
+  });
+  expect(fs.exists(join(root, block))).toBe(false);
+  expect(readFileSync(join(root, "current.json"), "utf8")).toBe(pointer(client.activeKey));
+  expect(treeHash(join(root, "sets", client.activeKey))).toBe(old);
+  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8"))).toEqual({
+    schema: 1, kind: "apply", result: "restored", reason: "SHUTDOWN_FAILED",
+  });
+  await withFeedLease(root, async () => {});
+});
+
+test("revocations expiring while waiting for the GUI prevent the first copy", () => {
+  const { root, opts } = signedFixture();
+  expect(() => apply(opts, () => { opts.nowMs = Date.parse(TEST_EXPIRES_ISO); }))
+    .toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
+  expect(fs.exists(join(root, block))).toBe(false);
+  expect(fs.exists(join(root, "update-work"))).toBe(false);
 });

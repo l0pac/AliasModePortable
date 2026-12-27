@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
-import { receiveFeed, type FeedRequest } from "./feed.ts";
+import { receiveFeed, type FeedBundle, type FeedRequest } from "./feed.ts";
 import { createCanonicalRevocationFile, packManagedRelease, signPinnedArtifact } from "./release.ts";
 import {
   buildSyntheticCleanManagedRoot, createEphemeralTrust, markBootstrap,
@@ -54,7 +54,7 @@ function fixture() {
       const name = url.split("/").pop()!;
       expect(url).toBe("https://l0pac.github.io/AliasModePortable/updates/v1/" + TEST_CHANNEL + "/" + name);
       calls.push(name);
-      return new Response(files.get(name)!);
+      return Object.defineProperty(new Response(files.get(name)!), "url", { value: url });
     },
   };
   return { input, calls, files, setBuild, pkg: packed.manifest.package };
@@ -67,7 +67,7 @@ test("only metadata before approval, recheck pinned offer and verify exact saved
   expect(calls).toEqual(metadata);
   expect(offer.sha256).toBe(pkg.sha256);
   let applied = false;
-  const install = { digest: offer.digest!, progress: () => {}, apply(bundle: Parameters<NonNullable<FeedRequest["install"]>["apply"]>[0]) {
+  const install = { digest: offer.digest!, progress: () => {}, apply(bundle: FeedBundle) {
     expect(decisionDigest(verifyUpdatePackage(bundle))).toBe(offer.digest!);
     applied = true;
   } };
@@ -99,7 +99,10 @@ test("reject redirects, oversized and truncated responses, changed decisions and
     new Response(null, { status: 302, headers: { Location: "https://example.invalid/" } }),
     new Response("short", { headers: { "Content-Length": "50" } }),
     new Response(new Uint8Array(256 * 1024 + 1)),
-  ]) await expect(receiveFeed({ ...input, get: async () => response })).rejects.toMatchObject({ code: "FEED_RESPONSE" });
+  ]) await expect(receiveFeed({ ...input, get: async url => Object.defineProperty(response, "url", { value: url }) })).rejects.toMatchObject({ code: "FEED_RESPONSE" });
+  await expect(receiveFeed({ ...input, get: async () =>
+    Object.defineProperty(new Response("data"), "url", { value: "https://example.invalid/" })
+  })).rejects.toMatchObject({ code: "FEED_RESPONSE" });
   const offer = await receiveFeed(input);
   let applied = false;
   const install = { digest: "0".repeat(64), progress: () => {}, apply: () => { applied = true; } };
@@ -113,3 +116,17 @@ test("reject redirects, oversized and truncated responses, changed decisions and
   expect(applied).toBe(false);
   expect(readdirSync(input.rootPath).some(name => name.startsWith("feed-"))).toBe(false);
 });
+
+test("a stalled in-memory transport is aborted and leaves neither a download nor a floor", async () => {
+  const { input } = fixture();
+  let aborted = false;
+  const get: FeedRequest["get"] = (_url, init) => new Promise((_resolve, reject) => {
+    init.signal!.addEventListener("abort", () => {
+      aborted = true;
+      reject(new Error("timeout"));
+    }, { once: true });
+  });
+  await expect(receiveFeed({ ...input, get })).rejects.toMatchObject({ code: "FEED_UNAVAILABLE" });
+  expect(aborted).toBe(true);
+  expect(readdirSync(input.rootPath).some(file => file.startsWith("feed-") || file === "revocation-state.json")).toBe(false);
+}, 30_000);

@@ -22,6 +22,13 @@ export function portableError(code: string) {
   switch (code) {
     case "UNTRUSTED_BUILD": return "Portable updates are not configured in this build.";
     case "FEED_UNAVAILABLE": return "Cannot reach the Portable update feed. Check your connection and try again.";
+    case "FEED_RESPONSE": return "Portable rejected a redirect, incomplete file or unexpected server response.";
+    case "KEY_UNTRUSTED":
+    case "SIGNATURE_INVALID":
+    case "PUBLISHER_MISMATCH": return "Portable could not confirm the update publisher or signature.";
+    case "PACKAGE_CORRUPT":
+    case "PACKAGE_HASH_MISMATCH":
+    case "FILE_HASH_MISMATCH": return "The downloaded files do not match the signed release.";
     case "FILE_BUSY": return "Portable files are busy. Close other sessions and check again.";
     case "SHUTDOWN_FAILED": return "Safe shutdown was not confirmed. The update was cancelled.";
     case "INSUFFICIENT_SPACE": return "Free up space for the download, backup and new version.";

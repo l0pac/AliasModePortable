@@ -649,7 +649,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init());
-    #[cfg(not(feature = "portable"))]
+    #[cfg(not(feature = "managed-portable"))]
     let app = app.plugin(tauri_plugin_updater::Builder::new().build());
     let app = app
         .invoke_handler(tauri::generate_handler![

@@ -17,19 +17,19 @@ type Progress = (downloaded: number, total: number) => void;
 
 async function receive(get: Transport, url: string, file: string, limit: number,
   expected?: string, progress?: Progress) {
+  const fd = openSync(file, "wx");
   const controller = new AbortController();
   const abort = () => controller.abort();
   const deadline = setTimeout(abort, expected ? 30 * 60_000 : 25_000);
   let idle = setTimeout(abort, 20_000);
-  const fd = openSync(file, "wx");
   try {
     const response = await get(url, {
-      method: "GET", redirect: "manual", signal: controller.signal,
+      method: "GET", redirect: "manual", decompress: false, signal: controller.signal,
       headers: { "Accept-Encoding": "identity", "Cache-Control": "no-cache" },
     });
     const length = response.headers.get("content-length");
     const encoding = response.headers.get("content-encoding");
-    requireUpdate(response.status === 200 && !response.redirected && (!response.url || response.url === url) &&
+    requireUpdate(response.status === 200 && !response.redirected && response.url === url &&
       response.body && (!encoding || encoding === "identity") && !response.headers.has("content-range") &&
       (length === null || (/^[1-9][0-9]*$/.test(length) && Number(length) <= limit &&
         (!expected || Number(length) === limit))), "FEED_RESPONSE", "Invalid feed response");
@@ -47,7 +47,7 @@ async function receive(get: Transport, url: string, file: string, limit: number,
       requireUpdate(bytes <= limit, "FEED_RESPONSE", "Feed size exceeded");
       hash.update(value);
       for (let offset = 0; offset < value.length;) {
-        const n = writeSync(fd, value, offset, value.length - offset);
+        const n = writeSync(fd, value, offset, Math.min(1024 * 1024, value.length - offset));
         if (!n) throw new Error("Short write");
         offset += n;
       }

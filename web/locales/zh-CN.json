@@ -1,4 +1,7 @@
 {
+  "Portable rejected a redirect, incomplete file or unexpected server response.": "Portable 拒绝了重定向、不完整的文件或异常的服务器响应。",
+  "Portable could not confirm the update publisher or signature.": "Portable 无法确认更新的发布者或签名。",
+  "The downloaded files do not match the signed release.": "下载的文件与签名版本不符。",
   "Offline, Portable cannot learn about new revocations until it reconnects and checks again.": "离线时，Portable 只能在重新联网并检查后获知新的撤销信息。",
   "Portable updates are not configured in this build.": "此版本未配置 Portable 更新。",
   "Cannot reach the Portable update feed. Check your connection and try again.": "无法连接 Portable 更新源。请检查网络后重试。",

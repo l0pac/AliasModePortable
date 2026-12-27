@@ -1,4 +1,7 @@
 {
+  "Portable rejected a redirect, incomplete file or unexpected server response.": "Portable отклонил перенаправление, неполный файл или неожиданный ответ сервера.",
+  "Portable could not confirm the update publisher or signature.": "Не удалось подтвердить издателя или подпись обновления Portable.",
+  "The downloaded files do not match the signed release.": "Загруженные файлы не совпадают с подписанным выпуском.",
   "Offline, Portable cannot learn about new revocations until it reconnects and checks again.": "Без сети Portable узнает о новых отзывах только при следующей проверке после подключения.",
   "Portable updates are not configured in this build.": "В этой сборке обновления Portable не настроены.",
   "Cannot reach the Portable update feed. Check your connection and try again.": "Лента обновлений Portable недоступна. Проверьте подключение и повторите попытку.",

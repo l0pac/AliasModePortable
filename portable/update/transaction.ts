@@ -183,15 +183,27 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
   const p = paths(root, tx);
   valid(!fs.exists(p.backup) && !fs.exists(p.candidate) && !fs.exists(p.scratch));
   checkSpace(root, p.active, report, previous);
+  function checkFreshness() {
+    if (report) requireUpdate((options?.nowMs ?? Date.now()) < parseUtcTimestamp(report.revocation.expiresAt),
+      "REVOCATION_STALE", "Revocations expired during update");
+  }
+  checkFreshness();
   record(root, tx);
   try {
     // The durable block and exclusive gate precede the GUI shutdown request.
     drain?.(installed.app);
     withStoppedRoot(root, () => {
       try {
-        preflight(root, tx);
-        if (report) requireUpdate(Date.now() < parseUtcTimestamp(report.revocation.expiresAt),
-          "REVOCATION_STALE", "Revocations expired during shutdown");
+        // WebView can release its last file after the desktop process has exited.
+        const deadline = performance.now() + (drain ? 5000 : 0);
+        for (;;) {
+          try { preflight(root, tx); break; }
+          catch (error) {
+            if (failureCode(error) !== "FILE_BUSY" || performance.now() >= deadline) throw error;
+            Bun.sleepSync(100);
+          }
+        }
+        checkFreshness();
         valid(readdirSync(p.active).sort().join("/") === "app/data/" + originFile);
         if (installed.origin) treeHash(installed.app, installed.origin.manifest);
         if (previous) {
@@ -206,6 +218,7 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
         tx.phase = "prepare";
         record(root, tx);
         tx.destination = report ? stage(root, tx, report, options!) : copyTree(p.previous!, p.candidate);
+        checkFreshness();
         tx.phase = "switch";
         record(root, tx);
         fs.atomicWrite(join(root, "current.json"), pointer(tx.next));
@@ -214,6 +227,7 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
         valid(preflight(root, tx).current === pointer(tx.next));
         valid(treeHash(p.active) === tx.source && treeHash(p.backup) === tx.source &&
           treeHash(p.candidate) === tx.destination);
+        checkFreshness();
         tx.phase = "committed";
         record(root, tx); // Sole success point. Cleanup is resumable from here.
       } catch (error) {
