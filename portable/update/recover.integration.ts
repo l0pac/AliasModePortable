@@ -13,7 +13,7 @@ import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
 import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, record, recover } from "./recover.ts";
 import { copyTree, discard, inventory, treeHash } from "./tree.ts";
-import { windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
+import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
 import { apply, rollback } from "./transaction.ts";
 import {
@@ -95,6 +95,38 @@ test("busy inactive tree, metadata or access refuses before pointer change, then
     } finally { closeSync(fd); }
   }
   expect(run()).toBe("restored");
+});
+
+test("gate refuses immediately without touching the pending operation", () => {
+  const { root, read, run } = fixture("switch");
+  const original = read(block);
+  fs.withGateLock(root, () => {
+    expect(run).toThrow(expect.objectContaining({ code: "FILE_BUSY" }));
+    expect(read(block)).toBe(original);
+  });
+  expect(run()).toBe("restored");
+});
+
+test("read-only NTFS copies, deep Cyrillic names and busy disposable files", () => {
+  const { root, p, run } = fixture("copy");
+  const deep = join(p.scratch, "длинный".repeat(18), "путь".repeat(36));
+  mkdirSync(deep, { recursive: true });
+  const file = join(deep, "файл.txt");
+  expect(file.length).toBeGreaterThan(260);
+  writeFileSync(file, "synthetic");
+  setAttributes(file, attributes(file) | 1 | 2);
+  const flags = attributes(file);
+  const copy = join(p.backup, "data");
+  copyTree(p.scratch, copy);
+  expect(attributes(join(copy, deep.slice(p.scratch.length), "файл.txt"))).toBe(flags);
+  expect(attributes(file)).toBe(flags);
+  const held = openSync(file, "r");
+  try {
+    expect(run).toThrow(expect.objectContaining({ code: "FILE_BUSY" }));
+    expect(attributes(file)).toBe(flags);
+  } finally { closeSync(held); }
+  expect(run()).toBe("restored");
+  expect(fs.exists(join(root, block))).toBe(false);
 });
 
 test("junction, hardlink and ADS in partial scratch never authorize cleanup", () => {

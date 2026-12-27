@@ -81,7 +81,13 @@ fn shared(path: &Path) -> io::Result<File> {
         // FILE_SHARE_READ only. No waiting, no delete sharing, OPEN_EXISTING.
         options.share_mode(1).custom_flags(0x00200000);
     }
-    options.open(path)
+    options.open(path).map_err(|error| {
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            io::Error::new(io::ErrorKind::WouldBlock, "FILE_BUSY")
+        } else {
+            error
+        }
+    })
 }
 
 fn read(root: &Path, name: &str) -> io::Result<String> {

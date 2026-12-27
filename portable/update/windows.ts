@@ -19,7 +19,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep, toNamespacedPath } from "node:path";
 import { requireUpdate, UpdateRefusal } from "./contract.ts";
 
 export interface HostFs {
@@ -38,6 +38,15 @@ export interface HostFs {
 
 const wide = (value: string) => Buffer.from(value + "\0", "utf16le");
 
+// Only internal absolute DOS paths get an extended prefix. Never accept device
+// syntax at the API boundary, and never prefix command lines or environment.
+function fileName(path: string) {
+  assertNoWindowsAdsSyntax(path);
+  requireUpdate(/^[A-Za-z]:\\/.test(path) && !path.includes("\0") && path.length < 32760,
+    "UNSAFE_PATH", "Invalid or oversized DOS path");
+  return wide(toNamespacedPath(path));
+}
+
 function loadKernel32() {
   requireUpdate(
     process.platform === "win32" && process.arch === "x64",
@@ -45,6 +54,9 @@ function loadKernel32() {
     "AliasMode Portable updates require Windows 10 or 11 x64",
   );
   return dlopen("kernel32.dll", {
+    GetLastError: { args: [], returns: "u32" },
+    CopyFileW: { args: ["ptr", "ptr", "i32"], returns: "i32" },
+    SetFileAttributesW: { args: ["ptr", "u32"], returns: "i32" },
     CreateProcessW: { args: ["ptr", "ptr", "ptr", "ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
     WaitForSingleObject: { args: ["i64", "u32"], returns: "u32" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -94,7 +106,7 @@ function assertSupportedWindowsDrive(targetPath: string): string {
 function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): void {
   const k32 = win();
   const streamInfo = Buffer.alloc(1024);
-  const handle = k32.FindFirstStreamW(wide(targetPath), 0, streamInfo, 0);
+  const handle = k32.FindFirstStreamW(fileName(targetPath), 0, streamInfo, 0);
   if (directory) {
     if (handle !== -1n) {
       k32.FindClose(handle);
@@ -112,9 +124,32 @@ function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): v
   }
 }
 
+export function attributes(path: string) {
+  const value = win().GetFileAttributesW(fileName(path));
+  requireUpdate(value !== 0xffffffff, "UNSAFE_PATH", "Missing file attributes");
+  return value;
+}
+
+function checkWrite(ok: number) {
+  if (ok) return;
+  const code = win().GetLastError();
+  if (code === 112 || code === 39) throw new UpdateRefusal("INSUFFICIENT_SPACE", "Disk full");
+  if (code === 32 || code === 33) throw new UpdateRefusal("FILE_BUSY", "File in use");
+  throw new UpdateRefusal("UNSAFE_PATH", "Windows file operation failed");
+}
+
+// Call only on a fresh copy or on a disposable file after full tree preflight.
+export function setAttributes(path: string, attrs: number) {
+  checkWrite(win().SetFileAttributesW(fileName(path), attrs || 0x80));
+}
+
+export function copyExclusive(source: string, dest: string) {
+  checkWrite(win().CopyFileW(fileName(source), fileName(dest), 1));
+}
+
 function windowsPlain(targetPath: string, directory: boolean): number {
   assertNoWindowsAdsSyntax(targetPath);
-  const attrs = win().GetFileAttributesW(wide(targetPath));
+  const attrs = attributes(targetPath);
   requireUpdate(attrs !== 0xffffffff && (attrs & 0x441400) === 0, "UNSAFE_PATH", "Missing or reparse-redirected path");
   const st = lstatSync(targetPath);
   requireUpdate(
@@ -188,7 +223,7 @@ function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir
 // Probe all sharing modes, including delete, before copying or cleaning.
 // Directory handles require FILE_FLAG_BACKUP_SEMANTICS. Never follow a reparse point.
 export function probeUnused(path: string, directory: boolean) {
-  const handle = win().CreateFileW(wide(path), directory ? 0x80010000 : 0xc0010000, 0, null, 3,
+  const handle = win().CreateFileW(fileName(path), directory || (attributes(path) & 1) ? 0x80010000 : 0xc0010000, 0, null, 3,
     0x00200000 | (directory ? 0x02000000 : 0), null);
   requireUpdate(handle !== -1n, "FILE_BUSY", "File in use");
   win().CloseHandle(handle);
@@ -200,7 +235,7 @@ export function withStoppedRoot<T>(root: string, action: () => T): T {
     windowsPlain(path, false);
     const deadline = performance.now() + wait;
     for (;;) {
-      const handle = win().CreateFileW(wide(path), 0x80000000, 0, null, 3, 0x00200000, null);
+      const handle = win().CreateFileW(fileName(path), 0x80000000, 0, null, 3, 0x00200000, null);
       if (handle !== -1n) {
         try { return run(); } finally { win().CloseHandle(handle); }
       }
@@ -286,22 +321,22 @@ export const windowsHostFs: HostFs = {
       closeSync(fd);
     }
     // MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING (8 | 1 = 9)
-    requireUpdate(win().MoveFileExW(wide(temp), wide(dest), 9) !== 0, "UNSAFE_PATH", "Atomic MoveFileExW failed");
+    checkWrite(win().MoveFileExW(fileName(temp), fileName(dest), 9));
   },
   withGateLock<T>(root: string, action: () => T): T {
     const physicalRoot = windowsPhysicalPath(root, true);
     const gatePath = join(physicalRoot, "gate.lock");
     windowsPlain(gatePath, false);
     const k32 = win();
-    const handle = k32.CreateFileW(wide(gatePath), 0x80000000, 0, null, 3, 0x00200000, null);
-    requireUpdate(handle !== -1n, "UNSAFE_PATH", "Portable gate is busy");
+    const handle = k32.CreateFileW(fileName(gatePath), 0x80000000, 0, null, 3, 0x00200000, null);
+    requireUpdate(handle !== -1n, "FILE_BUSY", "Portable gate is busy");
     try { return action(); } finally { k32.CloseHandle(handle); }
   },
   publishDirectory(tempDir: string, finalDir: string) {
     windowsPlain(tempDir, true);
     requireUpdate(!this.exists(finalDir), "UNSAFE_PATH", "Target staging directory already exists");
     // MOVEFILE_WRITE_THROUGH (8), never replace existing directory
-    requireUpdate(win().MoveFileExW(wide(tempDir), wide(finalDir), 8) !== 0, "UNSAFE_PATH", "Atomic directory publish failed");
+    checkWrite(win().MoveFileExW(fileName(tempDir), fileName(finalDir), 8));
   },
   removeStagingTree(root: string) {
     for (const [entryPath, isDir] of collectVerifiedStagingEntries(root, windowsPlain)) {
@@ -377,7 +412,7 @@ export function createPortableTestHostFs(): HostFs {
       const physicalRoot = physicalPath(root, true);
       const key = join(physicalRoot, "gate.lock");
       plain(key, false);
-      requireUpdate(!gateLocks.has(key), "UNSAFE_PATH", "Portable gate is busy");
+      requireUpdate(!gateLocks.has(key), "FILE_BUSY", "Portable gate is busy");
       gateLocks.add(key);
       try { return action(); } finally { gateLocks.delete(key); }
     },

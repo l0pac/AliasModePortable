@@ -23,7 +23,11 @@ fn launch() -> io::Result<()> {
 }
 
 fn main() {
-    if launch().is_err() {
+    if let Err(error) = launch() {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            eprintln!("FILE_BUSY");
+            std::process::exit(1);
+        }
         eprintln!("Portable launch denied. Check package and update status.");
         std::process::exit(1);
     }

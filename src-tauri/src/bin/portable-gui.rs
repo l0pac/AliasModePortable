@@ -11,7 +11,11 @@ fn launch() -> io::Result<i32> {
 }
 
 fn main() {
-    let code = launch().unwrap_or_else(|_| {
+    let code = launch().unwrap_or_else(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            eprintln!("FILE_BUSY");
+            return 1;
+        }
         let message = "Не удалось запустить AliasMode Portable. Проверьте комплект и состояние обновления.";
         #[cfg(windows)]
         if !env::args_os().any(|arg| arg == "--background") {

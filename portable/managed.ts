@@ -2,7 +2,7 @@
 import { dlopen } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
-import { dirname, join, parse } from "node:path";
+import { dirname, join, parse, toNamespacedPath } from "node:path";
 import { marker, physicalPath, plain } from "./layout.ts";
 import { journal, launchContext, pointer, select, type Managed } from "./managed-contract.ts";
 import manifest from "./managed-marker.json";
@@ -24,7 +24,7 @@ let api: ReturnType<typeof kernel> | undefined;
 const win = () => api ??= kernel();
 const id = () => randomUUID().replaceAll("-", "");
 function rejectReparse(path: string) {
-  const attributes = win().GetFileAttributesW(wide(path));
+  const attributes = win().GetFileAttributesW(wide(toNamespacedPath(path)));
   if (attributes === 0xffffffff || (attributes & 0x400)) {
     throw new Error("Missing or redirected portable component");
   }
@@ -38,8 +38,8 @@ function lock(root: string, name: string, exclusive = false) {
   const path = join(root, name);
   checked(path);
   // OPEN_EXISTING, GENERIC_READ, FILE_SHARE_READ or no sharing. Never wait.
-  const handle = win().CreateFileW(wide(path), 0x80000000, exclusive ? 0 : 1, null, 3, 0x00200000, null);
-  if (handle === -1n) throw new Error("Portable launch blocked. Update or import in progress");
+  const handle = win().CreateFileW(wide(toNamespacedPath(path)), 0x80000000, exclusive ? 0 : 1, null, 3, 0x00200000, null);
+  if (handle === -1n) throw new Error("FILE_BUSY. Portable launch blocked. Update or import in progress");
   return () => { win().CloseHandle(handle); };
 }
 
@@ -93,7 +93,7 @@ export function initialize(root: string) {
       fsyncSync(fd);
     } finally { closeSync(fd); }
     // MOVEFILE_WRITE_THROUGH, same directory, never overwrite a package.
-    if (!win().MoveFileExW(wide(temp), wide(path), 8)) throw new Error("Cannot publish managed metadata");
+    if (!win().MoveFileExW(wide(toNamespacedPath(temp)), wide(toNamespacedPath(path)), 8)) throw new Error("Cannot publish managed metadata");
   }
   return pair;
 }

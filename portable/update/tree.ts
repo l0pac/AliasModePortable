@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync, constants, copyFileSync, fsyncSync, mkdirSync, openSync, readdirSync, rmdirSync, unlinkSync,
+  closeSync, fsyncSync, mkdirSync, openSync, readdirSync, rmdirSync, unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
 import { RESERVED_DEVICE_PATTERN, requireUpdate, type UpdateManifest } from "./contract.ts";
 import { hashFileOnDisk } from "./verify.ts";
-import { probeUnused, windowsHostFs as fs } from "./windows.ts";
+import { attributes, copyExclusive, setAttributes, probeUnused, windowsHostFs as fs } from "./windows.ts";
 
 type Entry = { path: string; dir: boolean; size: number };
 const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -58,10 +58,17 @@ export function treeHash(root: string, manifest?: UpdateManifest) {
 
 export function copyFile(source: string, dest: string) {
   fs.plain(source, false);
-  copyFileSync(source, dest, constants.COPYFILE_EXCL);
+  const attrs = attributes(source);
+  copyExclusive(source, dest);
   fs.plain(dest, false);
-  const fd = openSync(dest, "r+");
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  if (attrs & 1) setAttributes(dest, attrs & ~1);
+  try {
+    const fd = openSync(dest, "r+");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } finally {
+    if (attrs & 1) setAttributes(dest, attrs);
+  }
+  requireUpdate(attributes(dest) === attrs, "FILE_HASH_MISMATCH", "Copy attributes changed");
 }
 
 export function copyTree(source: string, target: string) {
@@ -79,6 +86,11 @@ export function discard(root: string) {
   if (!fs.exists(root)) return;
   for (const { path, dir } of inventory(root, true).reverse()) {
     if (dir) rmdirSync(join(root, path));
-    else unlinkSync(join(root, path));
+    else {
+      const file = join(root, path);
+      const attrs = attributes(file);
+      if (attrs & 1) setAttributes(file, attrs & ~1);
+      unlinkSync(file);
+    }
   }
 }
