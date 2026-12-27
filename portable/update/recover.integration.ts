@@ -5,13 +5,23 @@ import {
   closeSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { checkCandidate } from "../candidate.ts";
+import { ALIASMODE_VERSION } from "../../version.ts";
 import { journal, pointer } from "../managed-contract.ts";
 import { marker } from "../layout.ts";
 import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
-import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, record } from "./recover.ts";
+import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, record, recover } from "./recover.ts";
 import { copyTree, discard, inventory, treeHash } from "./tree.ts";
 import { windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
+import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
+import { apply, rollback } from "./transaction.ts";
+import {
+  TEST_CHANNEL, TEST_EXPIRES_ISO, TEST_GIT_SHA, TEST_ISSUED_ISO, TEST_NOW_ISO, TEST_NOW_MS,
+  buildSyntheticCleanManagedRoot, createEphemeralTrust,
+} from "./test-fixtures.ts";
+import { createCanonicalRevocationFile, packManagedRelease, signPinnedArtifact } from "./release.ts";
+import { advanceRevocationFloor, inspectInstalledManagedRoot } from "./verify.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) discard(dir); });
@@ -130,8 +140,7 @@ test("strict operation schema even under a recomputed checksum", () => {
 test("committed rollback keeps a separate verified archive through repeated cleanup", () => {
   const { root, p, tx, write, read, run } = fixture("committed");
   const key = "c".repeat(32);
-  const previous = { key, active: old, digest: treeHash(p.candidate) };
-  const undo = { active: old, key, digest: previous.digest };
+  const undo = { active: old, key, digest: treeHash(p.candidate) };
   copyTree(p.candidate, join(root, "undo-" + key));
   fs.publishDirectory(p.backup, join(root, "archive-" + old));
   write("undo.json", encode(undo));
@@ -176,3 +185,139 @@ test("bounded timeout uses only a disposable child which exits on its own", () =
     }
   }
 }, 20000);
+
+// Faults are injected from the test process at the real filesystem boundary.
+// No mock switches in the compiled updater. Synthetic PE files never execute.
+function signedFixture() {
+  const parent = resolve(import.meta.dir, "../../target");
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, "fault-"));
+  roots.push(dir);
+  const keys = createEphemeralTrust();
+  const client = buildSyntheticCleanManagedRoot(dir);
+  const root = client.root;
+  const descriptor = { channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 2,
+    gitRevision: TEST_GIT_SHA, publishedAt: TEST_NOW_ISO, minRevocationSequence: 1 };
+  const outputDir = join(dir, "bundle");
+  const packed = packManagedRelease({ sourceManagedRoot: root, outputDir, ...descriptor,
+    expectedFirefoxSha256: client.firefoxSha });
+  const sig = signPinnedArtifact({ kind: "manifest", artifactPath: packed.manifestPath,
+    expectedSha256: packed.manifestSha256, privateKey: keys.releaseKey.pair.privateKey,
+    outputSigPath: packed.manifestPath + ".sig" });
+  writeFileSync(join(client.appDir, FORK_RELEASE_FILE),
+    JSON.stringify(buildForkReleaseIdentity({ ...descriptor, forkBuild: 1 })));
+  const revocations = (sequence: number) => {
+    const rev = createCanonicalRevocationFile({ outputPath: join(dir, sequence + ".json"),
+      channel: TEST_CHANNEL, sequence, issuedAt: TEST_ISSUED_ISO, expiresAt: TEST_EXPIRES_ISO });
+    const detached = signPinnedArtifact({ kind: "revocation", artifactPath: rev.revocationPath,
+      expectedSha256: rev.revocationSha256, privateKey: keys.revocationKey.pair.privateKey,
+      outputSigPath: rev.revocationPath + ".sig" });
+    return { revocationPath: rev.revocationPath, revocationSigPath: detached.sigPath };
+  };
+  const opts = { rootPath: root, manifestPath: packed.manifestPath, manifestSigPath: sig.sigPath,
+    ...revocations(1), trust: keys.trust, nowMs: TEST_NOW_MS };
+  return { root, opts, revocations, client };
+}
+
+test("low disk stops before block and a second valid signed list cannot replace the first decision", () => {
+  const { root, opts, revocations } = signedFixture();
+  const space = fs.availableBytes;
+  try {
+    fs.availableBytes = () => 0;
+    expect(() => apply(opts)).toThrow("Insufficient space");
+  } finally { fs.availableBytes = space; }
+  expect(fs.exists(join(root, block))).toBe(false);
+  const two = revocations(2);
+  try {
+    fs.availableBytes = () => {
+      Object.assign(opts, two);
+      return 2 ** 40;
+    };
+    expect(() => apply(opts)).toThrow("Bundle or active set changed");
+  } finally { fs.availableBytes = space; }
+  expect(inspectInstalledManagedRoot(root, opts.trust).revocationFloor.minSequence).toBe(2);
+  expect(fs.exists(join(root, block))).toBe(false);
+});
+
+test("injected failure after copying cleans data and only records a sanitized code", () => {
+  const { root, opts, client } = signedFixture();
+  const write = fs.atomicWrite;
+  writeFileSync(join(client.dataDir, "local-api-key.json"), "synthetic");
+  try {
+    fs.atomicWrite = (file, bytes) => {
+      write(file, bytes);
+      if (file === join(root, block) && decode(Buffer.from(bytes)).phase === "prepare") throw Error("synthetic-secret");
+    };
+    expect(() => apply(opts)).toThrow("synthetic-secret");
+  } finally { fs.atomicWrite = write; }
+  expect(readFileSync(join(root, "update-result.json"), "utf8")).toBe(
+    JSON.stringify({ schema: 1, kind: "apply", result: "restored", reason: "IO_FAILURE" }));
+  expect(fs.exists(join(root, "undo-" + client.activeKey))).toBe(false);
+  expect(recover(root, opts.trust)).toBe("idle");
+});
+
+for (const committed of [false, true]) {
+  test("interrupted rollback around durable commit, committed=" + committed, () => {
+    const { root, opts, client } = signedFixture();
+    advanceRevocationFloor(opts);
+    const key = "d".repeat(32);
+    const pair = join(root, "sets", client.activeKey);
+    const backup = join(root, "undo-" + key);
+    const undo = { active: client.activeKey, key, digest: copyTree(pair, backup) };
+    writeFileSync(join(root, "undo.json"), encode(undo));
+    writeFileSync(join(client.dataDir, "work"), "post-update");
+    const archive = join(root, "archive-" + client.activeKey);
+    const write = fs.atomicWrite;
+    const failAt = join(root, committed ? "journal.json" : "current.json");
+    let failed = false;
+    try {
+      fs.atomicWrite = (file, bytes) => {
+        if (file === failAt && !failed) {
+          failed = true;
+          if (!committed) write(file, bytes);
+          throw Error("interrupted");
+        }
+        write(file, bytes);
+      };
+      expect(() => rollback(root, opts.trust)).toThrow("interrupted");
+    } finally { fs.atomicWrite = write; }
+    expect(failed).toBe(true);
+    expect(recover(root, opts.trust)).toBe(committed ? "committed" : "idle");
+    expect(recover(root, opts.trust)).toBe("idle");
+    expect(fs.exists(archive)).toBe(committed);
+    expect(fs.exists(backup)).toBe(!committed);
+    expect(readFileSync(join(committed ? archive : pair, "data", "work"), "utf8")).toBe("post-update");
+  });
+}
+
+test("candidate refuses orphan profiles, truncated files, stale WAL and an invalid pending database", () => {
+  const { p } = fixture("prepare");
+  const pair = join(p.scratch, "sets", next);
+  const data = join(pair, "data");
+  const candidate = { root: p.scratch, pair, data, app: join(pair, "app") };
+  mkdirSync(data, { recursive: true });
+  const saved = new Map(["ALIASMODE_DATA_DIR", "ALIASMODE_STATE_ROOT"].map(k => [k, process.env[k]]));
+  try {
+    for (const key of saved.keys()) process.env[key] = data;
+    const run = () => checkCandidate(candidate, ALIASMODE_VERSION, true);
+    for (const name of ["profiles.sqlite", "profiles.sqlite-wal", "pending-sync.sqlite-shm"]) {
+      writeFileSync(join(data, name), "");
+      expect(run).toThrow();
+      unlinkSync(join(data, name));
+    }
+    const folder = join(data, "profiles", "orphan");
+    mkdirSync(folder, { recursive: true });
+    expect(run).toThrow();
+    expect(fs.exists(join(data, "profiles.sqlite"))).toBe(false);
+    rmdirSync(folder);
+    run();
+    checkCandidate(candidate, ALIASMODE_VERSION, false);
+    writeFileSync(join(data, "pending-sync.sqlite"), Buffer.alloc(512, 1));
+    expect(run).toThrow();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

@@ -1,6 +1,6 @@
 /** Runs in the signed candidate sidecar. No CLI, profile launch or network startup. */
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
@@ -13,11 +13,21 @@ export function checkCandidate(candidate: Managed, version: string, migrate: boo
       process.env.ALIASMODE_DATA_DIR !== data || process.env.ALIASMODE_STATE_ROOT !== data) throw new Error();
   plain(join(dirname(root), "update.block"), false);
   const profiles = join(data, "profiles.sqlite");
+  const pending = join(data, "pending-sync.sqlite");
+  // A constructor with create:true must never turn missing or truncated
+  // storage into an apparently healthy new profile database.
+  for (const file of [profiles, pending]) {
+    if (existsSync(file)) {
+      plain(file, false);
+      if (statSync(file).size < 100) throw new Error();
+    } else if (["-wal", "-shm", "-journal"].some(s => existsSync(file + s))) throw new Error();
+  }
   if (migrate) {
-    if (!existsSync(profiles) && ["-wal", "-shm", "-journal"].some(s => existsSync(profiles + s))) throw new Error();
+    const folders = join(data, "profiles");
+    if (!existsSync(profiles) && existsSync(folders) && readdirSync(folders).length) throw new Error();
     new ProfileStore(profiles).close();
   }
-  for (const file of [profiles, join(data, "pending-sync.sqlite")]) {
+  for (const file of [profiles, pending]) {
     if (file !== profiles && !existsSync(file)) continue;
     plain(file, false);
     const db = new Database(file, { readonly: true });
