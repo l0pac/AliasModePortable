@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   updateSuccessAlreadyShown,
+  updateResultAlreadyShown,
+  updateResultId,
   describeDesktopUpdateResult,
   NATIVE_UPDATE_ERRORS,
   parseDesktopUpdateResult,
@@ -12,6 +14,14 @@ import zhCN from "./locales/zh-CN.json";
 
 test("parses only safe durable desktop update results", () => {
   expect(parseDesktopUpdateResult(null)).toBeNull();
+  expect(parseDesktopUpdateResult({
+    state: "portable", id: "a".repeat(32), kind: "apply", result: "committed", reason: null,
+  })).toEqual({ state: "portable", id: "a".repeat(32), kind: "apply", result: "committed", reason: null });
+  const portable = parseDesktopUpdateResult({ state: "portable", kind: "apply", result: "restored", reason: "FILE_BUSY" });
+  expect(portable).toMatchObject({ state: "portable", id: null });
+  expect(updateResultId(portable!)).toBe("legacy");
+  expect(updateResultAlreadyShown(portable, "legacy")).toBe(true);
+  expect(updateResultAlreadyShown(portable, null)).toBe(false);
   expect(parseDesktopUpdateResult({
     state: "succeeded",
     fromVersion: "0.1.0-beta.47",

@@ -7,7 +7,7 @@ export type DesktopUpdateFailureReason =
   | "startupMismatch";
 
 export type DesktopUpdateResult =
-  | { state: "portable"; kind: "apply" | "rollback"; result: "committed" | "restored"; reason: string | null }
+  | { state: "portable"; id: string | null; kind: "apply" | "rollback"; result: "committed" | "restored"; reason: string | null }
   | { state: "succeeded"; fromVersion: string; version: string }
   | { state: "installedRelaunchUnconfirmed"; version: string }
   | {
@@ -42,7 +42,8 @@ export function parseDesktopUpdateResult(value: unknown): DesktopUpdateResult | 
   const result = value as Record<string, unknown>;
   if (result.state === "portable" && (result.kind === "apply" || result.kind === "rollback") &&
     (result.result === "committed" || result.result === "restored")) {
-    return { state: "portable", kind: result.kind, result: result.result,
+    return { state: "portable", id: typeof result.id === "string" && /^[0-9a-f]{32}$/.test(result.id) ? result.id : null,
+      kind: result.kind, result: result.result,
       reason: typeof result.reason === "string" ? result.reason : null };
   }
   if (
@@ -82,6 +83,23 @@ const MAC = typeof navigator !== "undefined" && /Macintosh/.test(navigator.userA
 
 /** Cookie with the last version whose successful update was shown. */
 export const UPDATE_SUCCESS_SHOWN_KEY = "aliasmode.update-success-shown";
+export const UPDATE_RESULT_SHOWN_KEY = "aliasmode.update-result-shown";
+
+export function updateResultAlreadyShown(result: DesktopUpdateResult | null, shownId: string | null): boolean {
+  if (!result) return false;
+  const id = result.state === "portable" ? result.id ?? "legacy" :
+    result.state === "succeeded" ? `success:${result.version}` :
+    result.state === "installedRelaunchUnconfirmed" ? `relaunch:${result.version}` :
+    `failure:${result.fromVersion}:${result.expectedVersion}:${result.reason}`;
+  return shownId === id;
+}
+
+export function updateResultId(result: DesktopUpdateResult): string {
+  return result.state === "portable" ? result.id ?? "legacy" :
+    result.state === "succeeded" ? `success:${result.version}` :
+    result.state === "installedRelaunchUnconfirmed" ? `relaunch:${result.version}` :
+    `failure:${result.fromVersion}:${result.expectedVersion}:${result.reason}`;
+}
 
 /**
  * The shell returns the last update result at every start. A success shows once per version:

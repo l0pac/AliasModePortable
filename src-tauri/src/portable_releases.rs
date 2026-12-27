@@ -10,7 +10,7 @@ use std::{
     process::{ChildStdin, Command, Stdio},
     time::Duration,
 };
-use tauri::{ipc::Channel, AppHandle};
+use tauri::{ipc::Channel, AppHandle, Manager};
 use tokio::sync::Mutex;
 
 const INVALID: &str = "portable:INVALID_INSTALLED_ROOT";
@@ -224,13 +224,33 @@ pub async fn update_now(
 ) -> Result<(), String> {
     let mut guard = coordinator.0.try_lock().map_err(|_| BUSY)?;
     let checked = consume(&mut guard, pin)?;
-    let pipe = tokio::time::timeout(
+    let close = app
+        .state::<std::sync::Arc<shutdown::CloseState>>()
+        .inner()
+        .clone();
+    if !close.claim_update() {
+        return Err(BUSY.into());
+    }
+    let prepared = tokio::time::timeout(
         Duration::from_secs(40 * 60),
         tauri::async_runtime::spawn_blocking(move || prepare(checked, on_progress)),
     )
-    .await
-    .map_err(|_| "portable:FEED_UNAVAILABLE")?
-    .map_err(|_| INVALID)??;
+    .await;
+    let pipe = match prepared {
+        Ok(Ok(Ok(pipe))) => pipe,
+        Ok(Ok(Err(error))) => {
+            close.release();
+            return Err(error);
+        }
+        Ok(Err(_)) => {
+            close.release();
+            return Err(INVALID.into());
+        }
+        Err(_) => {
+            close.release();
+            return Err("portable:FEED_UNAVAILABLE".into());
+        }
+    };
     shutdown::finish_managed_update(app, &sidecar, pipe).await
 }
 
@@ -256,7 +276,7 @@ pub fn last_update_result() -> Result<Option<Value>, String> {
         return Err(INVALID.into());
     }
     Ok(Some(
-        json!({"state":"portable","kind":record["kind"],"result":record["result"],
+        json!({"state":"portable","id":record["id"],"kind":record["kind"],"result":record["result"],
         "reason":record["reason"].as_str().filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))}),
     ))
 }

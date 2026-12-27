@@ -46,7 +46,10 @@ import {
   describeDesktopUpdateResult,
   parseDesktopUpdateResult,
   UPDATE_SUCCESS_SHOWN_KEY,
+  UPDATE_RESULT_SHOWN_KEY,
   updateSuccessAlreadyShown,
+  updateResultAlreadyShown,
+  updateResultId,
   type DesktopUpdateResult,
 } from "./desktop-update-result.ts";
 import {
@@ -2703,7 +2706,8 @@ function App() {
         const result = parseDesktopUpdateResult(value);
         setDesktopUpdateResult(result);
         // A successful update shows at the first start of its version only (a cookie outlives restarts).
-        setDesktopUpdateResultDismissed(updateSuccessAlreadyShown(result, readPref(UPDATE_SUCCESS_SHOWN_KEY)));
+        setDesktopUpdateResultDismissed(updateSuccessAlreadyShown(result, readPref(UPDATE_SUCCESS_SHOWN_KEY)) ||
+          updateResultAlreadyShown(result, readPref(UPDATE_RESULT_SHOWN_KEY)));
         if (result?.state === "succeeded") writePref(UPDATE_SUCCESS_SHOWN_KEY, result.version);
       })
       .catch((error) => {
@@ -4970,7 +4974,10 @@ function App() {
             className="update-result-dismiss"
             type="button"
             aria-label={t("Dismiss last update result")}
-            onClick={() => setDesktopUpdateResultDismissed(true)}
+            onClick={() => {
+              if (desktopUpdateResult) writePref(UPDATE_RESULT_SHOWN_KEY, updateResultId(desktopUpdateResult));
+              setDesktopUpdateResultDismissed(true);
+            }}
           >
             <Icon name="close" className="sm" />
           </button>

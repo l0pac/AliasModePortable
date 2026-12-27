@@ -111,7 +111,7 @@ export function cancelDrain(root: string, reason: Operation["reason"] | "INTERRU
   checkWrites(root);
   clearTemps(root);
   fs.atomicWrite(join(root, resultFile), JSON.stringify({
-    schema: 1, kind: tx.kind, result: "restored", reason,
+    schema: 1, id: tx.next, kind: tx.kind, result: "restored", reason,
   }));
   unlinkSync(join(root, block));
 }
@@ -168,7 +168,7 @@ export function reconcile(root: string) {
   valid(fs.readSmallFile(join(root, "journal.json"), 1024).toString() === journal(active));
   // One bounded diagnostic, never include a path, exception text or command line.
   fs.atomicWrite(join(root, resultFile), JSON.stringify({
-    schema: 1, kind: tx.kind, result: committed ? "committed" : "restored",
+    schema: 1, id: tx.next, kind: tx.kind, result: committed ? "committed" : "restored",
     reason: committed ? null : tx.reason ?? "INTERRUPTED",
   }));
   unlinkSync(join(root, block));

@@ -429,8 +429,9 @@ test("injected failure after copying cleans data and only records a sanitized co
     };
     expect(() => apply(opts)).toThrow("synthetic-secret");
   } finally { fs.atomicWrite = write; }
-  expect(readFileSync(join(root, "update-result.json"), "utf8")).toBe(
-    JSON.stringify({ schema: 1, kind: "apply", result: "restored", reason: "IO_FAILURE" }));
+  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8"))).toMatchObject({
+    schema: 1, id: expect.stringMatching(/^[0-9a-f]{32}$/), kind: "apply", result: "restored", reason: "IO_FAILURE",
+  });
   expect(fs.exists(join(root, "undo-" + client.activeKey))).toBe(false);
   expect(recover(root, opts.trust)).toBe("idle");
 });
@@ -566,8 +567,8 @@ test("feed lease serializes downloads without blocking launches, drain refuses m
   expect(fs.exists(join(root, block))).toBe(false);
   expect(readFileSync(join(root, "current.json"), "utf8")).toBe(pointer(client.activeKey));
   expect(treeHash(join(root, "sets", client.activeKey))).toBe(old);
-  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8"))).toEqual({
-    schema: 1, kind: "apply", result: "restored", reason: "SHUTDOWN_FAILED",
+  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8"))).toMatchObject({
+    schema: 1, id: expect.any(String), kind: "apply", result: "restored", reason: "SHUTDOWN_FAILED",
   });
   await withFeedLease(root, async () => {});
 });

@@ -1,10 +1,7 @@
 use crate::{sidecar::SidecarSupervisor, tray::TrayState};
 use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::{
@@ -15,6 +12,49 @@ use tauri_plugin_dialog::{
 #[cfg(feature = "managed-portable")]
 pub(crate) const UPDATE_EXIT: i32 = 43;
 
+#[derive(Default)]
+pub(crate) struct CloseState {
+    in_progress: std::sync::atomic::AtomicU8,
+}
+
+impl CloseState {
+    pub(crate) fn claim(&self) -> bool {
+        self.claim_kind(1)
+    }
+    #[cfg(any(feature = "managed-portable", test))]
+    pub(crate) fn claim_update(&self) -> bool {
+        self.claim_kind(2)
+    }
+    fn claim_kind(&self, kind: u8) -> bool {
+        self.in_progress
+            .compare_exchange(0, kind, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    pub(crate) fn release(&self) {
+        self.in_progress.store(0, Ordering::Release);
+    }
+    #[cfg(feature = "managed-portable")]
+    pub(crate) fn is_claimed(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) != 0
+    }
+    #[cfg(any(feature = "managed-portable", test))]
+    pub(crate) fn update_exit_allowed(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) == 3
+    }
+    #[cfg(feature = "managed-portable")]
+    pub(crate) fn update_in_progress(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) == 2
+    }
+    #[cfg(feature = "managed-portable")]
+    pub(crate) fn normal_exit_allowed(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) == 1
+    }
+    #[cfg(feature = "managed-portable")]
+    fn authorize_update_exit(&self) {
+        self.in_progress.store(3, Ordering::Release);
+    }
+}
+
 #[cfg(feature = "managed-portable")]
 pub(crate) async fn finish_managed_update(
     app: AppHandle,
@@ -22,18 +62,23 @@ pub(crate) async fn finish_managed_update(
     mut pipe: std::process::ChildStdin,
 ) -> Result<(), String> {
     use std::io::Write;
-    graceful_sidecar_cleanup(sidecar)
-        .await
-        .map_err(|_| "portable:SHUTDOWN_FAILED".to_owned())?;
-    pipe.write_all(&[UPDATE_EXIT as u8])
-        .map_err(|_| "portable:SHUTDOWN_FAILED".to_owned())?;
+    if let Err(error) = graceful_sidecar_cleanup(sidecar).await {
+        app.dialog().message(format!("AliasMode could not confirm safe browser service shutdown. The update was not authorized and will not be installed. {error}"))
+            .title("AliasMode update not installed").kind(MessageDialogKind::Error)
+            .buttons(MessageDialogButtons::Ok).show(move |_| app.exit(1));
+        return Err("portable:SHUTDOWN_FAILED".to_owned());
+    }
+    if pipe.write_all(&[UPDATE_EXIT as u8]).is_err() {
+        // The helper did not receive the complete authorization byte. Exit this
+        // GUI cleanly so it cannot remain open with its service already stopped.
+        app.dialog().message("AliasMode closed its browser service, but could not hand off the update. The update was not installed. Start AliasMode again to restore the service.")
+            .title("AliasMode update not installed").kind(MessageDialogKind::Error)
+            .buttons(MessageDialogButtons::Ok).show(move |_| app.exit(1));
+        return Err("portable:SHUTDOWN_FAILED".to_owned());
+    }
+    app.state::<Arc<CloseState>>().authorize_update_exit();
     app.exit(UPDATE_EXIT);
     Ok(())
-}
-
-#[derive(Default)]
-struct CloseState {
-    in_progress: AtomicBool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,6 +179,11 @@ pub(crate) fn quit_after_cleanup(
     window: WebviewWindow,
     sidecar: SidecarSupervisor,
 ) {
+    let state = app.state::<Arc<CloseState>>().inner().clone();
+    if !state.claim() {
+        return;
+    }
+    let _ = window.hide();
     finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
 }
 
@@ -143,6 +193,7 @@ fn finish_after_cleanup(
     sidecar: SidecarSupervisor,
     action: CleanupAction,
 ) {
+    let state = app.state::<Arc<CloseState>>().inner().clone();
     let _ = window.hide();
     tauri::async_runtime::spawn(async move {
         match graceful_sidecar_cleanup(&sidecar).await {
@@ -150,7 +201,10 @@ fn finish_after_cleanup(
                 CleanupAction::Exit => app.exit(0),
                 CleanupAction::Restart => app.request_restart(),
             },
-            Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
+            Err(error) => {
+                state.release();
+                exit_after_cleanup_failure(app, &sidecar, error)
+            }
         }
     });
 }
@@ -161,6 +215,10 @@ pub fn restart_after_mode_change(
     window: WebviewWindow,
     sidecar: tauri::State<'_, SidecarSupervisor>,
 ) {
+    let state = app.state::<Arc<CloseState>>().inner().clone();
+    if !state.claim() {
+        return;
+    }
     finish_after_cleanup(app, window, sidecar.inner().clone(), CleanupAction::Restart);
 }
 
@@ -188,7 +246,7 @@ fn ask_to_close(
             if confirmed {
                 finish_after_cleanup(app, window, sidecar, CleanupAction::Exit);
             } else {
-                state.in_progress.store(false, Ordering::Release);
+                state.release();
             }
         });
 }
@@ -231,12 +289,12 @@ fn ask_keep_in_tray(
             MessageDialogResult::Custom(label) if label == KEEP => {
                 let _ = app.state::<TrayState>().save_preference(Some(true));
                 let _ = window.hide();
-                state.in_progress.store(false, Ordering::Release);
+                state.release();
             }
             MessageDialogResult::Custom(label) if label == "Quit" => {
                 close_with_cleanup(app, window, sidecar, state, origin);
             }
-            _ => state.in_progress.store(false, Ordering::Release),
+            _ => state.release(),
         });
 }
 
@@ -246,11 +304,11 @@ pub fn install_close_handler(
     sidecar: SidecarSupervisor,
     origin: String,
 ) {
-    let state = Arc::new(CloseState::default());
+    let state = app.state::<Arc<CloseState>>().inner().clone();
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            if state.in_progress.swap(true, Ordering::AcqRel) {
+            if !state.claim() {
                 return;
             }
             let app = app.clone();
@@ -265,11 +323,11 @@ pub fn install_close_handler(
             match (preference, tray_available) {
                 (Some(true), true) => {
                     let _ = window.hide();
-                    state.in_progress.store(false, Ordering::Release);
+                    state.release();
                 }
                 (Some(true), false) => {
                     let _ = window.minimize();
-                    state.in_progress.store(false, Ordering::Release);
+                    state.release();
                 }
                 (None, true) => ask_keep_in_tray(app, window, sidecar, state, origin),
                 _ => close_with_cleanup(app, window, sidecar, state, origin),
@@ -280,7 +338,7 @@ pub fn install_close_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::{Roster, RosterProfile};
+    use super::{CloseState, Roster, RosterProfile};
 
     #[test]
     fn counts_only_active_roster_entries() {
@@ -299,5 +357,17 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn close_and_update_claims_are_mutually_exclusive_and_update_exit_is_explicit() {
+        let state = CloseState::default();
+        assert!(state.claim_update());
+        assert!(!state.claim());
+        assert!(!state.update_exit_allowed());
+        state.release();
+        assert!(state.claim());
+        assert!(!state.claim_update());
+        assert!(!state.update_exit_allowed());
     }
 }

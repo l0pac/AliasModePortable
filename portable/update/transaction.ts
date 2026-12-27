@@ -60,6 +60,22 @@ function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | n
     "INSUFFICIENT_SPACE", "Insufficient space for backup, activation and reserve");
 }
 
+// Before drain, WebView2 can remove profile/cache temp files between directory
+// enumeration and inspection. Retry a bounded full measurement; the strict
+// post-drain measurement below still rejects every unsafe or unstable tree.
+function checkSpaceBeforeDrain(root: string, pair: string, report: VerifiedUpdateReport, undo: Undo | null) {
+  const deadline = performance.now() + 1500;
+  for (;;) {
+    try { checkSpace(root, pair, report, undo); return; }
+    catch (error) {
+      const code = failureCode(error);
+      const missing = error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";
+      if ((!missing && code !== "FILE_BUSY") || performance.now() >= deadline) throw error;
+      Bun.sleepSync(50);
+    }
+  }
+}
+
 function prepareWorkspace(root: string, tx: Operation) {
   const { scratch } = paths(root, tx);
   mkdirSync(scratch);
@@ -182,7 +198,8 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
   };
   const p = paths(root, tx);
   valid(!fs.exists(p.backup) && !fs.exists(p.candidate) && !fs.exists(p.scratch));
-  checkSpace(root, p.active, report, previous);
+  if (report) checkSpaceBeforeDrain(root, p.active, report, previous);
+  else checkSpace(root, p.active, report, previous);
   function checkFreshness() {
     if (report) requireUpdate((options?.nowMs ?? Date.now()) < parseUtcTimestamp(report.revocation.expiresAt),
       "REVOCATION_STALE", "Revocations expired during update");
@@ -199,7 +216,8 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
         for (;;) {
           try { preflight(root, tx); break; }
           catch (error) {
-            if (failureCode(error) !== "FILE_BUSY" || performance.now() >= deadline) throw error;
+            const missing = error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";
+            if ((!missing && failureCode(error) !== "FILE_BUSY") || performance.now() >= deadline) throw error;
             Bun.sleepSync(100);
           }
         }
@@ -265,7 +283,7 @@ export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConf
   const digest = decisionDigest(early);
   requireUpdate(options.expectedDigest === undefined || digest === options.expectedDigest,
     "PINNED_HASH_MISMATCH", "Check decision changed");
-  checkSpace(root, join(root, "sets", early.installed.activeKey), early, null);
+  checkSpaceBeforeDrain(root, join(root, "sets", early.installed.activeKey), early, null);
   return fs.withGateLock(root, () => {
     const checked = verifyUpdatePackageUnderGate(options);
     if (digest !== decisionDigest(checked)) {

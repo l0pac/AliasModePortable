@@ -606,7 +606,10 @@ pub fn run() {
             std::process::exit(1);
         });
         #[cfg(feature = "managed-portable")]
-        if std::env::args_os().skip(1).eq(["--background", "--portable-update-probe"]) {
+        if std::env::args_os()
+            .skip(1)
+            .eq(["--background", "--portable-update-probe"])
+        {
             // Admission and runtime discovery only. Never initialize single-instance,
             // a window, the automation server or a browser during an update.
             let ok = tauri::webview_version().is_ok_and(|version| !version.is_empty());
@@ -622,6 +625,7 @@ pub fn run() {
     }
     let background = background_requested(std::env::args_os());
     #[cfg(not(feature = "managed-portable"))]
+    #[cfg(not(feature = "portable"))]
     let update_relaunch = update_attempt::parse_relaunch_argument(std::env::args_os().skip(1));
     let import_request = parse_cloakpit_import_args(std::env::args_os().skip(1));
     let context = tauri::generate_context!();
@@ -633,6 +637,7 @@ pub fn run() {
     };
     let app = tauri::Builder::default()
         .manage(RevealRequested::default())
+        .manage(Arc::new(shutdown::CloseState::default()))
         .manage(releases::UpdateCoordinator::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if background_requested(argv) {
@@ -959,9 +964,46 @@ pub fn run() {
     let requested_exit_code = Arc::new(AtomicI32::new(0));
     let exit_code = Arc::clone(&requested_exit_code);
     app.run_return(move |app, event| match event {
-        tauri::RunEvent::ExitRequested {
-            code: Some(code), ..
-        } => exit_code.store(code, Ordering::Release),
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            #[cfg(not(feature = "managed-portable"))]
+            let _ = api;
+            #[cfg(feature = "managed-portable")]
+            if code == Some(shutdown::UPDATE_EXIT) {
+                if !app
+                    .state::<Arc<shutdown::CloseState>>()
+                    .update_exit_allowed()
+                {
+                    api.prevent_exit();
+                } else {
+                    exit_code.store(shutdown::UPDATE_EXIT, Ordering::Release);
+                }
+            } else if code.is_none() || code == Some(0) {
+                let close = app.state::<Arc<shutdown::CloseState>>();
+                if close.normal_exit_allowed() {
+                    exit_code.store(code.unwrap_or(0), Ordering::Release);
+                } else {
+                    api.prevent_exit();
+                    if !close.is_claimed() {
+                        if let (Some(window), Some(sidecar)) = (
+                            app.get_webview_window("main"),
+                            app.try_state::<sidecar::SidecarSupervisor>(),
+                        ) {
+                            shutdown::quit_after_cleanup(
+                                app.clone(),
+                                window,
+                                sidecar.inner().clone(),
+                            );
+                        }
+                    }
+                }
+            } else if let Some(code) = code {
+                exit_code.store(code, Ordering::Release);
+            }
+            #[cfg(not(feature = "managed-portable"))]
+            if let Some(code) = code {
+                exit_code.store(code, Ordering::Release);
+            }
+        }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {
             has_visible_windows: false,
@@ -986,6 +1028,13 @@ pub fn run() {
                 #[cfg(feature = "managed-portable")]
                 if exit_code.load(Ordering::Acquire) == shutdown::UPDATE_EXIT {
                     return; // the owned sidecar already confirmed shutdown and exited
+                }
+                #[cfg(feature = "managed-portable")]
+                if app
+                    .state::<Arc<shutdown::CloseState>>()
+                    .update_in_progress()
+                {
+                    return; // never force-stop potentially active user browser processes after an update refusal
                 }
                 let _ = sidecar.kill_owned();
             }
