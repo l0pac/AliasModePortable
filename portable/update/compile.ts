@@ -16,9 +16,19 @@ export function canonicalBuildTrustJson(trustFilePath?: string, inlineTrustJson?
     trustFilePath !== undefined
       ? readFileSync(trustFilePath, "utf8")
       : (inlineTrustJson ?? "");
-  if (!source.trim()) return "";
+  if (!source.trim() && trustFilePath === undefined) return "";
   const validated = parseAndValidateTrustConfig(source);
   return JSON.stringify(validated.raw);
+}
+
+export function managedBuildTrust(file: string | undefined, env: NodeJS.ProcessEnv) {
+  const trust = file === undefined ? undefined : parseAndValidateTrustConfig(readFileSync(file, "utf8"));
+  const channel = env.ALIASMODE_FORK_CHANNEL ?? trust?.channel ?? "test-local";
+  const minRevocationSequence = Number(env.ALIASMODE_MIN_REVOCATION_SEQUENCE ?? trust?.minRevocationSequence ?? 1);
+  if (trust && (channel !== trust.channel || minRevocationSequence !== trust.minRevocationSequence)) {
+    throw new Error("Managed release metadata conflicts with compile-time update trust");
+  }
+  return { channel, minRevocationSequence, trustJson: trust ? JSON.stringify(trust.raw) : "" };
 }
 
 export async function compileUpdater(

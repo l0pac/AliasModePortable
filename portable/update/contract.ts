@@ -29,6 +29,9 @@ export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 export const MAX_METADATA_BYTES = 8 * 1024 * 1024;
 export const MAX_REVOCATION_BYTES = 256 * 1024;
 export const MAX_SIGNATURE_BYTES = 1024;
+// Canonical inner documents have no literal control characters. Quotes and
+// backslashes can each double in the envelope, including in signatureJson.
+export const MAX_STATE_BYTES = 2 * (MAX_REVOCATION_BYTES + MAX_SIGNATURE_BYTES) + 128;
 
 export const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -796,12 +799,14 @@ export function parseRevocationList(rawBytes: Uint8Array): RevocationList {
 }
 
 export function parsePersistedRevocationState(rawBytes: Uint8Array): PersistedRevocationState {
-  const raw = decodeCanonicalJson(rawBytes, MAX_REVOCATION_BYTES + MAX_SIGNATURE_BYTES + 256);
+  const raw = decodeCanonicalJson(rawBytes, MAX_STATE_BYTES);
   requireUpdate(
     isRecord(raw) && raw.schema === 1 && typeof raw.revocationJson === "string" && typeof raw.signatureJson === "string",
     "CANONICAL_JSON",
     "Invalid persisted revocation-state.json",
   );
+  parseRevocationList(Buffer.from(raw.revocationJson));
+  parseDetachedSignature(Buffer.from(raw.signatureJson), REVOCATION_DOMAIN);
   const canonical: PersistedRevocationState = {
     schema: 1,
     revocationJson: raw.revocationJson,

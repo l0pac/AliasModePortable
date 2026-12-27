@@ -23,6 +23,7 @@ import {
   MAX_METADATA_BYTES,
   MAX_REVOCATION_BYTES,
   MAX_SIGNATURE_BYTES,
+  MAX_STATE_BYTES,
   parseDetachedSignature,
   parseForkReleaseIdentity,
   parsePersistedRevocationState,
@@ -104,7 +105,8 @@ export interface VerifyUpdateOptions {
   rootPath: string;
   manifestPath: string;
   manifestSigPath: string;
-  packagePath: string;
+  /** Omitted for bundles. Resolve only after authenticating the manifest. */
+  packagePath?: string;
   revocationPath: string;
   revocationSigPath: string;
   nowMs?: number;
@@ -263,7 +265,7 @@ export function inspectInstalledManagedRoot(
 
   const persistedStatePath = join(root, REVOCATION_STATE_FILE);
   if (host.exists(persistedStatePath)) {
-    const rawPersisted = host.readSmallFile(persistedStatePath, MAX_REVOCATION_BYTES + MAX_SIGNATURE_BYTES + 256);
+    const rawPersisted = host.readSmallFile(persistedStatePath, MAX_STATE_BYTES);
     if (trust) {
       const verifiedState = verifyPersistedBaseline(rawPersisted, trust);
       persistedSequence = verifiedState.list.sequence;
@@ -452,7 +454,7 @@ function verifyUpdatePackageAfterRevocation(
     }
   }
 
-  const physicalPkg = host.physicalPath(options.packagePath, false);
+  const physicalPkg = host.physicalPath(options.packagePath ?? join(dirname(options.manifestPath), manifest.package.fileName), false);
   const actualDiskName = basename(physicalPkg);
   validatePackageFileName(actualDiskName);
   requireUpdate(
@@ -538,7 +540,9 @@ function persistVerifiedRevocation(installed: InstalledManagedState, verified: V
     revocationJson: verified.revocationBytes.toString("utf8"),
     signatureJson: verified.signatureBytes.toString("utf8"),
   };
-  host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), JSON.stringify(persisted));
+  const bytes = Buffer.from(JSON.stringify(persisted));
+  parsePersistedRevocationState(bytes);
+  host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), bytes);
 }
 
 /** Caller must already hold root/gate.lock exclusively. Persists a valid revocation floor before checking the package. */
@@ -634,7 +638,7 @@ export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): 
     "Insufficient free disk space to materialize verified app into staging",
   );
 
-  const physicalPkg = host.physicalPath(options.packagePath, false);
+  const physicalPkg = host.physicalPath(options.packagePath ?? join(dirname(options.manifestPath), report.manifest.package.fileName), false);
   const expectedForkReleaseBytes = Buffer.from(
     JSON.stringify(
       buildForkReleaseIdentity({

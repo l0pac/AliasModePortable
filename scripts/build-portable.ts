@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { initialize } from "../portable/managed.ts";
-import { compileUpdater } from "../portable/update/compile.ts";
+import { compileUpdater, managedBuildTrust } from "../portable/update/compile.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "../portable/update/contract.ts";
 
 const repo = resolve(import.meta.dir, "..");
@@ -24,7 +24,7 @@ function checkCachedInputs() {
   }
 }
 
-async function assemble(destination: string, profile: "debug" | "release", updateTrustFile?: string) {
+async function assemble(destination: string, profile: "debug" | "release", trust: ReturnType<typeof managedBuildTrust>) {
   const out = resolve(destination);
   if (existsSync(out)) throw new Error("Choose an unused output path. Never overwrite an existing package.");
   const target = join(repo, "src-tauri", "target", profile);
@@ -39,10 +39,10 @@ async function assemble(destination: string, profile: "debug" | "release", updat
     if (revision.exitCode !== 0) throw new Error("Cannot identify source revision for managed build");
     const gitRevision = revision.stdout.toString("utf8").trim();
     const forkBuild = Number(process.env.ALIASMODE_FORK_BUILD ?? "1");
-    const minRevocationSequence = Number(process.env.ALIASMODE_MIN_REVOCATION_SEQUENCE ?? "1");
+    const { channel, minRevocationSequence } = trust;
     const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     const identity = buildForkReleaseIdentity({
-      channel: process.env.ALIASMODE_FORK_CHANNEL ?? "test-local",
+      channel,
       appVersion: packageVersion,
       forkBuild,
       gitRevision,
@@ -82,7 +82,7 @@ async function assemble(destination: string, profile: "debug" | "release", updat
       copy(join(target, "portable-console.exe"), join(stage, name));
     }
     await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
-      trustFilePath: updateTrustFile,
+      trustJson: trust.trustJson,
     });
   } else copy(join(repo, "portable", marker), join(stage, marker));
   renameSync(stage, out);
@@ -100,6 +100,8 @@ if (import.meta.main) {
   if (trustIndex >= 0 && (!managed || !updateTrustFile || updateTrustFile.startsWith("--"))) {
     throw new Error("--update-trust-file requires --managed and a public trust JSON file");
   }
+  if (trustIndex !== process.argv.lastIndexOf("--update-trust-file")) throw new Error("Duplicate trust file");
+  const trust = managedBuildTrust(updateTrustFile, process.env);
   const dist = join(repo, "dist");
   mkdirSync(dist, { recursive: true });
   plain(dist, true);
@@ -117,5 +119,5 @@ if (import.meta.main) {
     ...(profile === "debug" ? [] : ["--release"])],
   { cwd: repo, stdout: "inherit", stderr: "inherit" });
   if (await cargo.exited !== 0) throw new Error("Portable desktop build failed");
-  await assemble(out, profile, updateTrustFile);
+  await assemble(out, profile, trust);
 }

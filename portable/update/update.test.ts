@@ -40,7 +40,8 @@ import {
   signPinnedArtifact,
 } from "./release.ts";
 import { embeddedTrust, parseAndValidateTrustConfig, type TrustConfigInput, type ValidatedTrustConfig } from "./trust.ts";
-import { advanceRevocationFloor, materializeVerifiedApp, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
+import { managedBuildTrust } from "./compile.ts";
+import { inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor, advanceRevocationFloor, materializeVerifiedApp, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
 import { createPortableTestHostFs, type HostFs } from "./windows.ts";
 
 const tempDirs: string[] = [];
@@ -247,6 +248,18 @@ describe("client purity and compile-time trust boundaries", () => {
       expect(src).not.toContain("New-SelfSignedCertificate");
       expect(src).not.toMatch(/\bsign\s*\(/);
     }
+  });
+
+  test("one public trust snapshot controls metadata and compiler even after the input changes", () => {
+    const file = join(makeTempDir("trust-"), "trust.json");
+    const keys = createEphemeralTrust("stable", 3);
+    writeFileSync(file, keys.trustJson);
+    const config = managedBuildTrust(file, {});
+    expect(() => managedBuildTrust(file, { ALIASMODE_FORK_CHANNEL: "test-local" })).toThrow();
+    expect(() => managedBuildTrust(file, { ALIASMODE_MIN_REVOCATION_SEQUENCE: "1" })).toThrow();
+    writeFileSync(file, "");
+    expect(() => managedBuildTrust(file, {})).toThrow();
+    expect(config).toEqual({ channel: "stable", minRevocationSequence: 3, trustJson: keys.trustJson });
   });
 
   test("default unconfigured build refuses update verification (UNTRUSTED_BUILD)", () => {
@@ -732,6 +745,36 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
         }),
       "REVOCATION_ROLLBACK",
     );
+
+    // A broken bundle manifest must not suppress a valid floor, even when
+    // escaping the two signed documents exceeds the old outer read limit.
+    const large = createCanonicalRevocationFile({
+      outputPath: join(bundleDir, "revocations.json"), channel: TEST_CHANNEL, sequence: 2,
+      issuedAt: TEST_ISSUED_ISO, expiresAt: TEST_EXPIRES_ISO, host,
+      revokedReleases: Array.from({ length: 3700 }, (_, i) =>
+        ({ forkBuild: i + 10, revokedAt: TEST_ISSUED_ISO, reason: "x" })),
+    });
+    const largeSig = signPinnedArtifact({
+      kind: "revocation", artifactPath: large.revocationPath, expectedSha256: large.revocationSha256,
+      privateKey: keys.revocationKey.pair.privateKey, outputSigPath: large.revocationPath + ".sig", host,
+    });
+    const isolated = join(base, "floor-client");
+    cpSync(client, isolated, { recursive: true });
+    const options = {
+      rootPath: isolated, manifestPath: packed.manifestPath, manifestSigPath: manifestSig.sigPath,
+      revocationPath: large.revocationPath, revocationSigPath: largeSig.sigPath,
+      nowMs: TEST_NOW_MS, trust: keys.trust, host,
+    };
+    const original = readFileSync(packed.manifestPath);
+    writeFileSync(packed.manifestPath, "{");
+    expectCode(() => verifyUpdatePackageAndAdvanceRevocationFloor(options), "SIGNATURE_INVALID");
+    expect(readFileSync(join(isolated, "revocation-state.json")).length).toBeGreaterThan(263424);
+    expect(inspectInstalledManagedRoot(isolated, keys.trust, host).revocationFloor.minSequence).toBe(2);
+    expectCode(() => verifyUpdatePackageAndAdvanceRevocationFloor({
+      ...options, revocationPath: revSeq1.revocationPath, revocationSigPath: revSeq1Sig.sigPath,
+    }), "REVOCATION_ROLLBACK");
+    writeFileSync(packed.manifestPath, original);
+    expect(verifyUpdatePackageAndAdvanceRevocationFloor(options).manifest.forkBuild).toBe(2);
 
     // 2. Valid sequence 2 passes, and expired wall-clock time fails with REVOCATION_STALE
     const revSeq2 = createCanonicalRevocationFile({

@@ -5,7 +5,7 @@
  * Never installs, never runs package code, and rejects all runtime trust overrides.
  */
 import { basename, dirname, join, resolve } from "node:path";
-import { MAX_METADATA_BYTES, parseUpdateManifest, requireUpdate, UpdateRefusal } from "./contract.ts";
+import { requireUpdate, UpdateRefusal } from "./contract.ts";
 import { embeddedTrust } from "./trust.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
@@ -50,7 +50,7 @@ function runCheck(args: readonly string[]): void {
 
   let manifestPath: string;
   let manifestSigPath: string;
-  let packagePath: string;
+  let packagePath: string | undefined;
   let revocationPath: string;
   let revocationSigPath: string;
 
@@ -62,8 +62,6 @@ function runCheck(args: readonly string[]): void {
     manifestSigPath = join(bundleDir, "manifest.json.sig");
     revocationPath = join(bundleDir, "revocations.json");
     revocationSigPath = join(bundleDir, "revocations.json.sig");
-    const rawManifest = parseUpdateManifest(windowsHostFs.readSmallFile(manifestPath, MAX_METADATA_BYTES));
-    packagePath = join(bundleDir, rawManifest.package.fileName);
   } else {
     const m = flags.get("--manifest");
     const ms = flags.get("--manifest-sig");
