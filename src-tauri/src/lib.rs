@@ -602,6 +602,13 @@ pub fn run() {
             eprintln!("{message}");
             std::process::exit(1);
         });
+        #[cfg(feature = "managed-portable")]
+        if std::env::args_os().skip(1).eq(["--background", "--portable-update-probe"]) {
+            // Admission and runtime discovery only. Never initialize single-instance,
+            // a window, the automation server or a browser during an update.
+            let ok = tauri::webview_version().is_ok_and(|version| !version.is_empty());
+            std::process::exit(if ok { 42 } else { 1 });
+        }
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data.join("webview"));
     }
     // WebKitGTK's DMA-BUF renderer shows an empty window with several graphics drivers

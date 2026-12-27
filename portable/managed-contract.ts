@@ -28,7 +28,7 @@ function absent(root: string, name: string) {
 }
 
 export function select(root: string, expectedApp: string, checked: Check) {
-  for (const name of ["update.block", "journal.json.tmp", "current.json.tmp", "portable", "portable.txt"]) absent(root, name);
+  for (const name of ["update.block", "update.block.tmp", "update-work", "journal.json.tmp", "current.json.tmp", "portable", "portable.txt"]) absent(root, name);
   if (read(root, marker, checked) !== JSON.stringify(manifest)) throw new Error("Invalid managed portable marker");
   const current = read(root, "current.json", checked);
   const key = /^\{"pair":"sets\/([a-f0-9]{32})"\}$/.exec(current)?.[1];

@@ -1,7 +1,6 @@
 /**
  * Shared update verification and safe staging materialization primitives.
- * Used by AliasModeUpdate.exe (check-only CLI on this stage), integration tests,
- * and the future Stage 4 journaled transaction installer.
+ * Shared by check, apply and release integration tests.
  * Client-safe: never executes candidate code and contains zero private-key APIs.
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -91,6 +90,7 @@ export interface VerifiedUpdateReport {
   };
   manifest: UpdateManifest;
   manifestSha256: string;
+  signatureDigest: string;
   manifestSignerKeyId: string;
   revocation: {
     sequence: number;
@@ -126,13 +126,15 @@ export interface MaterializedStagingApp {
 
 const FORBIDDEN_ROOT_ENTRIES = [
   "update.block",
+  "update.block.tmp",
+  "update-work",
   "journal.json.tmp",
   "current.json.tmp",
   "portable",
   "portable.txt",
 ] as const;
 
-function verifyPersistedBaseline(
+export function verifyPersistedBaseline(
   rawStateBytes: Uint8Array,
   trust: ValidatedTrustConfig,
 ): {
@@ -264,6 +266,9 @@ export function inspectInstalledManagedRoot(
   const revokedReleaseIds = new Set<string>();
 
   const persistedStatePath = join(root, REVOCATION_STATE_FILE);
+  if (host.exists(join(root, "undo.json"))) {
+    requireUpdate(host.exists(persistedStatePath), "INVALID_INSTALLED_ROOT", "Missing revocation state");
+  }
   if (host.exists(persistedStatePath)) {
     const rawPersisted = host.readSmallFile(persistedStatePath, MAX_STATE_BYTES);
     if (trust) {
@@ -507,6 +512,7 @@ function verifyUpdatePackageAfterRevocation(
     },
     manifest,
     manifestSha256,
+    signatureDigest: sha256Hex(Buffer.concat([manifestSigBytes, revocation.signatureBytes])),
     manifestSignerKeyId: manifestSig.keyId,
     revocation: {
       sequence: revocation.list.sequence,
@@ -596,11 +602,10 @@ function verifyMaterializedInventory(appDir: string, expectedPaths: readonly str
   );
 }
 
-function hashFileOnDisk(filePath: string): string {
+export function hashFileOnDisk(filePath: string, chunk = Buffer.allocUnsafe(1024 * 1024)): string {
   const hash = createHash("sha256");
   const fd = openSync(filePath, "r");
   try {
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
     let count: number;
     while ((count = readSync(fd, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, count));
   } finally {
@@ -612,6 +617,12 @@ function hashFileOnDisk(filePath: string): string {
 export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): MaterializedStagingApp {
   const host = options.host ?? windowsHostFs;
   host.assertPlatform();
+  return extractCheckedPackage(options, verifyUpdatePackage(options), host);
+}
+
+/** Transaction already repeated full verification while holding the gate.
+ * Re-stream only against that decision, never take new metadata from the bundle. */
+export function extractCheckedPackage(options: MaterializeVerifiedAppOptions, report: VerifiedUpdateReport, host: HostFs): MaterializedStagingApp {
   const targetResolved = resolve(options.stagingPairDir);
   const baseName = parse(targetResolved).base;
   requireUpdate(
@@ -623,7 +634,6 @@ export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): 
   const finalPairDir = join(stagingParent, baseName);
   requireUpdate(!host.exists(finalPairDir), "UNSAFE_PATH", "Target staging directory already exists");
 
-  const report = verifyUpdatePackage(options);
   requireUpdate(
     !isSubpathOf(join(report.installed.root, "sets"), finalPairDir) &&
       !isSubpathOf(finalPairDir, report.installed.root),
@@ -705,11 +715,12 @@ export function materializeVerifiedApp(options: MaterializeVerifiedAppOptions): 
       report.manifest.files.map((f) => f.path),
       host,
     );
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
     for (const entry of report.manifest.files) {
       const diskPath = join(tempAppDir, ...entry.path.split("/"));
       host.plain(diskPath, false);
       requireUpdate(
-        hashFileOnDisk(diskPath) === entry.sha256,
+        hashFileOnDisk(diskPath, buffer) === entry.sha256,
         "FILE_HASH_MISMATCH",
         `Materialized file SHA-256 mismatch for ${entry.path}`,
       );

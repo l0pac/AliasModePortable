@@ -45,6 +45,9 @@ function loadKernel32() {
     "AliasMode Portable updates require Windows 10 or 11 x64",
   );
   return dlopen("kernel32.dll", {
+    CreateProcessW: { args: ["ptr", "ptr", "ptr", "ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    WaitForSingleObject: { args: ["i64", "u32"], returns: "u32" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
     GetModuleFileNameW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
     GetFileAttributesW: { args: ["ptr"], returns: "u32" },
     GetDriveTypeW: { args: ["ptr"], returns: "u32" },
@@ -112,7 +115,7 @@ function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): v
 function windowsPlain(targetPath: string, directory: boolean): number {
   assertNoWindowsAdsSyntax(targetPath);
   const attrs = win().GetFileAttributesW(wide(targetPath));
-  requireUpdate(attrs !== 0xffffffff && (attrs & 0x400) === 0, "UNSAFE_PATH", "Missing or reparse-redirected path");
+  requireUpdate(attrs !== 0xffffffff && (attrs & 0x441400) === 0, "UNSAFE_PATH", "Missing or reparse-redirected path");
   const st = lstatSync(targetPath);
   requireUpdate(
     !st.isSymbolicLink() && (directory ? st.isDirectory() : st.isFile() && st.nlink === 1),
@@ -127,6 +130,10 @@ function windowsPhysicalPath(rawPath: string, directory: boolean): string {
   requireUpdate(isAbsolute(rawPath), "UNSAFE_PATH", "Expected an absolute path");
   assertSupportedWindowsDrive(rawPath);
   const normalized = resolve(rawPath);
+  for (const name of ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]) {
+    const sync = process.env[name];
+    requireUpdate(!sync || !isSubpathOf(sync, normalized), "UNSAFE_PATH", "Synchronized path");
+  }
   assertSupportedWindowsDrive(normalized);
   assertNoWindowsAdsSyntax(normalized);
 
@@ -176,6 +183,61 @@ function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir
     visit(root, 0);
   }
   return entries;
+}
+
+// Probe all sharing modes, including delete, before copying or cleaning.
+// Directory handles require FILE_FLAG_BACKUP_SEMANTICS. Never follow a reparse point.
+export function probeUnused(path: string, directory: boolean) {
+  const handle = win().CreateFileW(wide(path), 0x80010000, 0, null, 3,
+    0x00200000 | (directory ? 0x02000000 : 0), null);
+  requireUpdate(handle !== -1n, "FILE_BUSY", "File in use");
+  win().CloseHandle(handle);
+}
+
+export function withStoppedRoot<T>(root: string, action: () => T): T {
+  function exclusive(name: string, wait: number, run: () => T): T {
+    const path = join(root, name);
+    windowsPlain(path, false);
+    const deadline = performance.now() + wait;
+    for (;;) {
+      const handle = win().CreateFileW(wide(path), 0x80000000, 0, null, 3, 0x00200000, null);
+      if (handle !== -1n) {
+        try { return run(); } finally { win().CloseHandle(handle); }
+      }
+      requireUpdate(performance.now() < deadline, "FILE_BUSY", "Managed session is busy");
+      Bun.sleepSync(100);
+    }
+  }
+  return exclusive("session.lock", 3000, () => exclusive("access.lock", 0, action));
+}
+
+// Start only an absolute, checked launcher. Keep the kernel process handle,
+// not a PID lookup. No inherited stdio, descriptors, runtime overrides or
+// network settings. On timeout leave cleanup to a subsequent quiescent retry.
+export function runProbe(root: string, name: string, args: string[], expected: number, timeout = 60_000) {
+  const exe = windowsPhysicalPath(join(root, name), false);
+  const vars = {
+    APPDATA: join(root, "roaming"), HOME: root, LOCALAPPDATA: join(root, "local"),
+    PATH: join(process.env.SystemRoot!, "System32"), SystemRoot: process.env.SystemRoot!,
+    TEMP: join(root, "temp"), TMP: join(root, "temp"), USERPROFILE: root, WINDIR: process.env.SystemRoot!,
+  };
+  const env = wide(Object.entries(vars).map(([k, v]) => k + "=" + v).join("\0") + "\0");
+  const startup = Buffer.alloc(104);
+  startup.writeUInt32LE(104);
+  const info = Buffer.alloc(24);
+  const k = win();
+  const cmd = wide([exe, ...args].map(a => '"' + a + '"').join(" "));
+  requireUpdate(k.CreateProcessW(wide(exe), cmd, null, null, 0, 0x08000400, env, wide(root), startup, info),
+    "CANDIDATE_FAILED", "Cannot start candidate");
+  const handle = info.readBigInt64LE(0);
+  k.CloseHandle(info.readBigInt64LE(8));
+  try {
+    const result = k.WaitForSingleObject(handle, timeout);
+    requireUpdate(result !== 258, "CANDIDATE_TIMEOUT", "Candidate timed out");
+    const code = Buffer.alloc(4);
+    requireUpdate(result === 0 && k.GetExitCodeProcess(handle, code) && code.readUInt32LE() === expected,
+      "CANDIDATE_FAILED", "Candidate probe failed");
+  } finally { k.CloseHandle(handle); }
 }
 
 export const windowsHostFs: HostFs = {

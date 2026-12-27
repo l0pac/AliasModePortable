@@ -113,6 +113,8 @@ fn valid_id(id: &str) -> bool {
 fn active(root: &Path) -> io::Result<PathBuf> {
     for name in [
         "update.block",
+        "update.block.tmp",
+        "update-work",
         "journal.json.tmp",
         "current.json.tmp",
         "portable",
@@ -204,6 +206,38 @@ fn physical_exe(path: &Path) -> io::Result<PathBuf> {
     Ok(physical)
 }
 
+// Only stable forwarders can ask the root helper to reconcile a crash.
+// Never wait behind a running updater or keep a shared gate/session across
+// the call. Admission below reacquires the gate and rechecks every invariant.
+fn recover_if_pending(root: &Path) -> io::Result<()> {
+    let gate = shared(&root.join("gate.lock"))?;
+    if absent(root, "update.block").is_ok() && absent(root, "update.block.tmp").is_ok() {
+        return Ok(());
+    }
+    require(
+        read(root, "aliasmode-portable.json")? == MARKER.trim(),
+        "Invalid managed portable marker",
+    )?;
+    let helper = root.join("AliasModeUpdate.exe");
+    require(physical_exe(&helper)? == helper, "Invalid update helper")?;
+    drop(gate);
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(helper);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let status = command
+        .arg("recover")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    require(status.success(), "Portable recovery failed")
+}
+
 pub struct Session {
     _session: File,
     _access: Option<File>,
@@ -234,6 +268,30 @@ impl Session {
                 1
             })
             .ok_or_else(|| io::Error::other("Missing portable root"))?;
+        // Never allow an interactive launch through the private probe copy.
+        if root.file_name() == Some("update-work".as_ref())
+            && root
+                .parent()
+                .is_some_and(|p| absent(p, "update.block").is_err())
+        {
+            let args = env::args_os().skip(1).collect::<Vec<_>>();
+            let probe = match name {
+                "AliasModePortable.exe" | GUI => {
+                    args.iter().eq(["--background", "--portable-update-probe"])
+                }
+                "aliasmode-cli.exe" => {
+                    args.len() == 2
+                        && (args[0] == "__portable-check" || args[0] == "__portable-migrate")
+                }
+                MCP if !internal => args.iter().eq(["version"]),
+                _ => false,
+            };
+            require(probe, "Private update workspace")?;
+        }
+        if !internal {
+            require(exe == physical_exe(&root.join(name))?, "Misplaced launcher")?;
+            recover_if_pending(root)?;
+        }
         let _gate = shared(&root.join("gate.lock"))?;
         let session = shared(&root.join("session.lock"))?;
         let pair = active(root)?;

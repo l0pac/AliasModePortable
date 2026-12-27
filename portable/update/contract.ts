@@ -72,6 +72,11 @@ export type UpdateErrorCode =
   | "INSUFFICIENT_SPACE"
   | "SOURCE_NOT_CLEAN"
   | "PINNED_HASH_MISMATCH"
+  | "FILE_BUSY"
+  | "INVALID_TRANSACTION"
+  | "CANDIDATE_FAILED"
+  | "CANDIDATE_TIMEOUT"
+  | "NO_UNDO"
   | "INVALID_ARGUMENTS";
 
 export class UpdateRefusal extends Error {
@@ -366,7 +371,7 @@ export const REQUIRED_NATIVE_BINARIES = new Map<string, NativePeRequirement>([
   ["playwright/agent/managed-host.node", { isDll: true }],
 ]);
 
-const RESERVED_DEVICE_PATTERN =
+export const RESERVED_DEVICE_PATTERN =
   /^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i;
 
 const FORBIDDEN_INSTALLER_SEGMENT_PATTERN =

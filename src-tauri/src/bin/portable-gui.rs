@@ -11,13 +11,13 @@ fn launch() -> io::Result<i32> {
 }
 
 fn main() {
-    let code = launch().unwrap_or_else(|e| {
-        let message = format!("Не удалось запустить AliasMode Portable. Проверьте комплект и состояние обновления. {e}");
+    let code = launch().unwrap_or_else(|_| {
+        let message = "Не удалось запустить AliasMode Portable. Проверьте комплект и состояние обновления.";
         #[cfg(windows)]
         if !env::args_os().any(|arg| arg == "--background") {
             use windows::{core::HSTRING, Win32::UI::WindowsAndMessaging::*};
             unsafe {
-                let _ = MessageBoxW(None, &HSTRING::from(&message), &HSTRING::from("AliasMode Portable"), MB_ICONERROR);
+                let _ = MessageBoxW(None, &HSTRING::from(message), &HSTRING::from("AliasMode Portable"), MB_ICONERROR);
             }
         }
         eprintln!("{message}");

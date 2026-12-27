@@ -1,11 +1,8 @@
-/**
- * Entry point of AliasModeUpdate.exe (placed in the root of managed builds,
- * outside sets/). Stage 3 scope: read-only verification of local signed update
- * packages and signed revocation lists against compile-time Ed25519 trust only.
- * Never installs, never runs package code, and rejects all runtime trust overrides.
- */
+/** Root-only offline update helper. Trust is fixed at build time. */
 import { basename, dirname, join, resolve } from "node:path";
 import { requireUpdate, UpdateRefusal } from "./contract.ts";
+import { block, idleUndo, readOperation, recover } from "./recover.ts";
+import { apply, rollback } from "./transaction.ts";
 import { embeddedTrust } from "./trust.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
@@ -39,7 +36,7 @@ function parseFlags(args: readonly string[], allowedFlags: ReadonlySet<string>):
   return out;
 }
 
-function runCheck(args: readonly string[]): void {
+function runCheck(args: readonly string[], installing: boolean): void {
   const rootPath = resolveOwnManagedRoot();
   const trust = embeddedTrust();
 
@@ -55,6 +52,7 @@ function runCheck(args: readonly string[]): void {
   let revocationSigPath: string;
 
   const bundleDirArg = flags.get("--bundle-dir");
+  requireUpdate(!installing || bundleDirArg, "INVALID_ARGUMENTS", "Expected --bundle-dir");
   if (bundleDirArg !== undefined) {
     requireUpdate(flags.size === 1, "INVALID_ARGUMENTS", "--bundle-dir cannot be combined with individual file flags");
     const bundleDir = windowsHostFs.physicalPath(resolve(bundleDirArg), true);
@@ -80,7 +78,7 @@ function runCheck(args: readonly string[]): void {
     revocationSigPath = resolve(rs);
   }
 
-  const report = verifyUpdatePackageAndAdvanceRevocationFloor({
+  const options = {
     rootPath,
     manifestPath,
     manifestSigPath,
@@ -89,7 +87,12 @@ function runCheck(args: readonly string[]): void {
     revocationSigPath,
     trust,
     host: windowsHostFs,
-  });
+  };
+  if (installing) {
+    console.log(JSON.stringify({ ok: true, mode: "apply", ...apply(options) }));
+    return;
+  }
+  const report = verifyUpdatePackageAndAdvanceRevocationFloor(options);
 
   console.log(
     JSON.stringify({
@@ -157,11 +160,17 @@ function runStatus(args: readonly string[]): void {
   requireUpdate(args.length === 0, "INVALID_ARGUMENTS", "Usage: AliasModeUpdate.exe status");
   const rootPath = resolveOwnManagedRoot();
   const trust = embeddedTrust();
+  if (windowsHostFs.exists(join(rootPath, block))) {
+    const { kind, phase } = readOperation(rootPath);
+    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, kind, phase }));
+    return;
+  }
   const installed = inspectInstalledManagedRoot(rootPath, trust, windowsHostFs);
+  const undo = idleUndo(installed.root, installed.activeKey);
   console.log(
     JSON.stringify({
       ok: true,
-      mode: "status",
+      mode: "status", recoveryRequired: false, undoPresent: !!undo,
       channel: trust.channel,
       installed: {
         appVersion: installed.appVersion,
@@ -177,8 +186,14 @@ function runStatus(args: readonly string[]): void {
 
 export function runUpdaterCli(argv = process.argv.slice(2)): void {
   const [command, ...rest] = argv;
-  if (command === "check") {
-    runCheck(rest);
+  if (command === "apply" || command === "check") {
+    runCheck(rest, command === "apply");
+  } else if (command === "recover") {
+    requireUpdate(rest.length === 0, "INVALID_ARGUMENTS", "Expected recover");
+    console.log(JSON.stringify({ ok: true, mode: command, result: recover(resolveOwnManagedRoot(), embeddedTrust()) }));
+  } else if (command === "rollback") {
+    requireUpdate(rest.length === 1 && rest[0] === "--confirm", "INVALID_ARGUMENTS", "Confirmation required");
+    console.log(JSON.stringify({ ok: true, mode: command, ...rollback(resolveOwnManagedRoot(), embeddedTrust()) }));
   } else if (command === "check-revocations") {
     runCheckRevocations(rest);
   } else if (command === "status") {
@@ -186,7 +201,7 @@ export function runUpdaterCli(argv = process.argv.slice(2)): void {
   } else {
     throw new UpdateRefusal(
       "INVALID_ARGUMENTS",
-      "Supported commands (check-only stage): check, check-revocations, status",
+      "Invalid command",
     );
   }
 }
@@ -197,7 +212,7 @@ if (import.meta.main) {
     process.exit(0);
   } catch (error) {
     const code = error instanceof UpdateRefusal ? error.code : "PACKAGE_CORRUPT";
-    const message = error instanceof UpdateRefusal ? error.message : "Update verification failed";
+    const message = "Portable update refused";
     console.error(JSON.stringify({ ok: false, code, message }));
     process.exit(1);
   }

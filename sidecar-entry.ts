@@ -14,10 +14,17 @@ export const MCP_MODE = "__mcp";
 if (import.meta.main) {
   const [mode, ...args] = process.argv.slice(2);
   if (portableBuild) {
+    const probing = mode === "__portable-migrate" || mode === "__portable-check";
     try {
       const managed = managedBuild
-        ? (await import("./portable/managed.ts")).admit(mode === "portable-import")
+        ? (await import("./portable/managed.ts")).admit(mode === "portable-import" || probing)
         : undefined;
+      if (managed) {
+        const { basename, dirname, join } = await import("node:path");
+        const { existsSync } = await import("node:fs");
+        if (basename(managed.root) === "update-work" && existsSync(join(dirname(managed.root), "update.block")) &&
+            !probing && !(mode === MCP_MODE && args.length === 1 && args[0] === "version")) throw new Error();
+      }
       // Import needs admission too, but never initialize the empty destination first.
       if (mode === "portable-import") {
         const { importCommand } = await import("./portable/import.ts");
@@ -29,9 +36,16 @@ if (import.meta.main) {
         const { join } = await import("node:path");
         process.env.ALIASMODE_DESKTOP_EXE = join(managed.root, "AliasModePortable.exe");
       }
+      if (probing) {
+        if (!managed || args.length !== 1) throw new Error();
+        const { checkCandidate } = await import("./portable/candidate.ts");
+        checkCandidate(managed, args[0]!, mode === "__portable-migrate");
+        process.exit(42);
+      }
       process.env.ALIASMODE_PORTABLE = "1";
       process.env.ALIASMODE_PORT = String(defaultAutomationPort);
     } catch (error) {
+      if (probing) process.exit(1);
       console.error("AliasMode Portable cannot open its data folder:", (error as Error).message);
       process.exit(1);
     }

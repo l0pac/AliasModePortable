@@ -23,8 +23,8 @@ fn launch() -> io::Result<()> {
 }
 
 fn main() {
-    if let Err(e) = launch() {
-        eprintln!("Portable launch denied. Check package and update status. {e}");
+    if launch().is_err() {
+        eprintln!("Portable launch denied. Check package and update status.");
         std::process::exit(1);
     }
 }
