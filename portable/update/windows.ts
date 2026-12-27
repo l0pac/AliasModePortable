@@ -54,6 +54,11 @@ function loadKernel32() {
     "AliasMode Portable updates require Windows 10 or 11 x64",
   );
   return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    QueryFullProcessImageNameW: { args: ["i64", "u32", "ptr", "ptr"], returns: "i32" },
+    GetStdHandle: { args: ["i32"], returns: "i64" },
+    PeekNamedPipe: { args: ["i64", "ptr", "u32", "ptr", "ptr", "ptr"], returns: "i32" },
+    ReadFile: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" },
     GetLastError: { args: [], returns: "u32" },
     CopyFileW: { args: ["ptr", "ptr", "i32"], returns: "i32" },
     SetFileAttributesW: { args: ["ptr", "u32"], returns: "i32" },
@@ -201,7 +206,7 @@ function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir
     for (const item of readdirSync(current, { withFileTypes: true })) {
       requireUpdate(
         item.name.length >= 1 &&
-          item.name.length <= 128 &&
+          item.name.length <= 160 &&
           item.name !== "." &&
           item.name !== ".." &&
           !item.name.endsWith(".") &&
@@ -493,4 +498,62 @@ export function createVerifiedSubdirectories(baseDir: string, relativeFilePath: 
     host.plain(current, true);
   }
   return join(current, parts[parts.length - 1]!);
+}
+
+// Separate from admission. Hold across async downloads, including both metadata checks.
+export async function withFeedLease<T>(root: string, run: () => Promise<T>) {
+  const file = join(root, "feed.lock");
+  const handle = windowsHostFs.withGateLock(root, () => {
+    if (!windowsHostFs.exists(file)) closeSync(openSync(file, "wx"));
+    requireUpdate(windowsPlain(file, false) === 0, "UNSAFE_PATH", "Invalid feed lock");
+    const lock = win().CreateFileW(fileName(file), 0x80000000, 0, null, 3, 0x00200000, null);
+    requireUpdate(lock !== -1n, "FILE_BUSY", "Update already running");
+    return lock;
+  });
+  try { return await run(); } finally { win().CloseHandle(handle); }
+}
+
+// Hold the original process object. A reused PID, an ordinary GUI close, a crash,
+// or an unconfirmed sidecar shutdown must never authorize the switch.
+export function waitForDesktop(exe: string, pid: number, ready: () => void) {
+  const k = win();
+  const processHandle = k.OpenProcess(0x101000, 0, pid); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+  requireUpdate(processHandle, "SHUTDOWN_FAILED", "Desktop unavailable");
+  try {
+    const path = Buffer.alloc(65536);
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(path.length / 2);
+    requireUpdate(k.QueryFullProcessImageNameW(processHandle, 0, path, size) &&
+      relative(windowsPhysicalPath(exe, false), path.toString("utf16le", 0, size.readUInt32LE() * 2)) === "" &&
+      k.WaitForSingleObject(processHandle, 0) === 258, "SHUTDOWN_FAILED", "Unexpected desktop");
+    const pipe = k.GetStdHandle(-10);
+    const byte = Buffer.alloc(1);
+    const count = Buffer.alloc(4);
+    ready();
+    const deadline = performance.now() + 510_000; // sidecar timeout is eight minutes
+    for (;;) {
+      requireUpdate(performance.now() < deadline && k.PeekNamedPipe(pipe, null, 0, null, count, null),
+        "SHUTDOWN_FAILED", "Desktop did not confirm shutdown");
+      if (count.readUInt32LE()) break;
+      Bun.sleepSync(50);
+    }
+    const code = Buffer.alloc(4);
+    requireUpdate(k.ReadFile(pipe, byte, 1, count, null) && count.readUInt32LE() === 1 && byte[0] === 43 &&
+      k.WaitForSingleObject(processHandle, 30_000) === 0 && k.GetExitCodeProcess(processHandle, code) &&
+      code.readUInt32LE() === 43, "SHUTDOWN_FAILED", "Desktop did not exit cleanly");
+  } finally { k.CloseHandle(processHandle); }
+}
+
+// Rust launches the updater without the old session and WebView environment.
+// No inherited pipe handles, arguments from the package or working directory in a set.
+export function restartDesktop(root: string, background: boolean) {
+  const exe = windowsPhysicalPath(join(root, "AliasModePortable.exe"), false);
+  const startup = Buffer.alloc(104);
+  startup.writeUInt32LE(startup.length);
+  const info = Buffer.alloc(24);
+  const k = win();
+  requireUpdate(k.CreateProcessW(wide(exe), wide('"' + exe + '"' + (background ? " --background" : "")),
+    null, null, 0, 0x08000000, null, wide(root), startup, info), "SHUTDOWN_FAILED", "Restart failed");
+  k.CloseHandle(info.readBigInt64LE(8));
+  k.CloseHandle(info.readBigInt64LE(0));
 }

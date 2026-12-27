@@ -173,7 +173,7 @@ export function checkUndo(installed: InstalledManagedState, undo: Undo, trust: V
 }
 
 function execute(root: string, installed: InstalledManagedState, trust: ValidatedTrustConfig,
-  report: VerifiedUpdateReport | null, options?: VerifyUpdateOptions) {
+  report: VerifiedUpdateReport | null, options?: VerifyUpdateOptions, drain?: (app: string) => void) {
   const previous = idleUndo(root, installed.activeKey);
   if (!report) requireUpdate(previous, "NO_UNDO", "No saved update");
   const tx: Operation = {
@@ -185,9 +185,13 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
   checkSpace(root, p.active, report, previous);
   record(root, tx);
   try {
+    // The durable block and exclusive gate precede the GUI shutdown request.
+    drain?.(installed.app);
     withStoppedRoot(root, () => {
       try {
         preflight(root, tx);
+        if (report) requireUpdate(Date.now() < parseUtcTimestamp(report.revocation.expiresAt),
+          "REVOCATION_STALE", "Revocations expired during shutdown");
         valid(readdirSync(p.active).sort().join("/") === "app/data/" + originFile);
         if (installed.origin) treeHash(installed.app, installed.origin.manifest);
         if (previous) {
@@ -227,7 +231,9 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
       reconcile(root);
     });
   } catch (error) {
-    if (fs.exists(join(root, block)) && readOperation(root).phase === "drain") cancelDrain(root);
+    if (fs.exists(join(root, block)) && readOperation(root).phase === "drain") {
+      cancelDrain(root, failureCode(error));
+    }
     throw error;
   }
   return { active: tx.next, archive: report ? null : "archive-" + tx.old };
@@ -239,7 +245,7 @@ export function decisionDigest(report: VerifiedUpdateReport) {
     report.revocation.payloadSha256, report.signatureDigest]));
 }
 
-export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConfig; expectedDigest?: string }) {
+export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConfig; expectedDigest?: string }, drain?: (app: string) => void) {
   const early = verifyUpdatePackageAndAdvanceRevocationFloor(options);
   const root = early.installed.root;
   const digest = decisionDigest(early);
@@ -251,7 +257,7 @@ export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConf
     if (digest !== decisionDigest(checked)) {
       throw new UpdateRefusal("PACKAGE_HASH_MISMATCH", "Bundle or active set changed");
     }
-    return execute(root, inspectInstalledManagedRoot(root, options.trust), options.trust, checked, options);
+    return execute(root, inspectInstalledManagedRoot(root, options.trust), options.trust, checked, options, drain);
   });
 }
 

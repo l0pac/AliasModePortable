@@ -39,6 +39,9 @@ export type PackageCompression = "raw" | "deflate-1m-v1";
 
 export const updateErrorCodes = [
   "UNTRUSTED_BUILD",
+  "FEED_UNAVAILABLE",
+  "FEED_RESPONSE",
+  "SHUTDOWN_FAILED",
   "WINDOWS_X64_REQUIRED",
   "LOCAL_OR_REMOVABLE_NTFS_REQUIRED",
   "UNSAFE_PATH",

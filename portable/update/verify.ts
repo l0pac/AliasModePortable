@@ -409,12 +409,13 @@ function peekForForeignInstaller(filePath: string): void {
   }
 }
 
-function verifyUpdatePackageAfterRevocation(
+function authenticateMetadata(
   options: VerifyUpdateOptions,
   installed: InstalledManagedState,
   revocation: VerifiedRevocation,
   host: HostFs,
-): VerifiedUpdateReport {
+  allowCurrent: boolean,
+): VerifiedUpdateReport | null {
   const trust = options.trust ?? embeddedTrust();
 
   const manifestBytes = host.readSmallFile(options.manifestPath, MAX_METADATA_BYTES);
@@ -448,8 +449,6 @@ function verifyUpdatePackageAfterRevocation(
     `Manifest requires revocation sequence >= ${manifest.minRevocationSequence}, got ${revocation.list.sequence}`,
   );
 
-  assertUpgradeAllowed(installed, manifest);
-
   for (const rule of revocation.list.revokedReleases) {
     if (
       matchesRevokedRelease(rule, {
@@ -463,6 +462,44 @@ function verifyUpdatePackageAfterRevocation(
     }
   }
 
+  if (allowCurrent && installed.appVersion === manifest.appVersion &&
+      installed.forkBuild === manifest.forkBuild && installed.gitRevision === manifest.gitRevision &&
+      (!installed.origin || installed.origin.manifestSha256 === manifestSha256)) return null;
+  assertUpgradeAllowed(installed, manifest);
+
+  return {
+    channel: trust.channel,
+    installed: {
+      root: installed.root,
+      activeKey: installed.activeKey,
+      appVersion: installed.appVersion,
+      forkBuild: installed.forkBuild,
+      gitRevision: installed.gitRevision,
+      launcherProtocol: installed.launcherProtocol,
+    },
+    manifest,
+    manifestSha256,
+    manifestSignature: manifestSigBytes.toString("utf8"),
+    signatureDigest: sha256Hex(Buffer.concat([manifestSigBytes, revocation.signatureBytes])),
+    manifestSignerKeyId: manifestSig.keyId,
+    revocation: {
+      sequence: revocation.list.sequence,
+      issuedAt: revocation.list.issuedAt,
+      expiresAt: revocation.list.expiresAt,
+      signerKeyId: revocation.signerKeyId,
+      payloadSha256: revocation.payloadSha256,
+    },
+  };
+}
+
+function verifyUpdatePackageAfterRevocation(
+  options: VerifyUpdateOptions,
+  installed: InstalledManagedState,
+  revocation: VerifiedRevocation,
+  host: HostFs,
+): VerifiedUpdateReport {
+  const report = authenticateMetadata(options, installed, revocation, host, false)!;
+  const { manifest } = report;
   const physicalPkg = host.physicalPath(options.packagePath ?? join(dirname(options.manifestPath), manifest.package.fileName), false);
   const actualDiskName = basename(physicalPkg);
   validatePackageFileName(actualDiskName);
@@ -504,29 +541,7 @@ function verifyUpdatePackageAfterRevocation(
     expectedFiles: manifest.files,
   });
 
-  return {
-    channel: trust.channel,
-    installed: {
-      root: installed.root,
-      activeKey: installed.activeKey,
-      appVersion: installed.appVersion,
-      forkBuild: installed.forkBuild,
-      gitRevision: installed.gitRevision,
-      launcherProtocol: installed.launcherProtocol,
-    },
-    manifest,
-    manifestSha256,
-    manifestSignature: manifestSigBytes.toString("utf8"),
-    signatureDigest: sha256Hex(Buffer.concat([manifestSigBytes, revocation.signatureBytes])),
-    manifestSignerKeyId: manifestSig.keyId,
-    revocation: {
-      sequence: revocation.list.sequence,
-      issuedAt: revocation.list.issuedAt,
-      expiresAt: revocation.list.expiresAt,
-      signerKeyId: revocation.signerKeyId,
-      payloadSha256: revocation.payloadSha256,
-    },
-  };
+  return report;
 }
 
 /** Pure check for callers that do not need to advance the durable revocation floor. */
@@ -562,7 +577,7 @@ function persistVerifiedRevocation(installed: InstalledManagedState, verified: V
 }
 
 /** Caller must already hold root/gate.lock exclusively. Persists a valid revocation floor before checking the package. */
-export function verifyUpdatePackageUnderGate(options: VerifyUpdateOptions): VerifiedUpdateReport {
+function underGate(options: VerifyUpdateOptions, metadataOnly: boolean) {
   const host = options.host ?? windowsHostFs;
   host.assertPlatform();
   const trust = options.trust ?? embeddedTrust();
@@ -575,7 +590,18 @@ export function verifyUpdatePackageUnderGate(options: VerifyUpdateOptions): Veri
     host,
   );
   persistVerifiedRevocation(installed, revocation, host);
+  if (metadataOnly) return authenticateMetadata(options, installed, revocation, host, true);
   return verifyUpdatePackageAfterRevocation(options, installed, revocation, host);
+}
+
+export function verifyUpdatePackageUnderGate(options: VerifyUpdateOptions): VerifiedUpdateReport {
+  return underGate(options, false)!;
+}
+
+/** No package access. A null result means the authenticated release is already installed. */
+export function checkMetadata(options: VerifyUpdateOptions) {
+  const host = options.host ?? windowsHostFs;
+  return host.withGateLock(options.rootPath, () => underGate(options, true));
 }
 
 /** Serializes check and floor advancement with managed launch and transaction gate users. */

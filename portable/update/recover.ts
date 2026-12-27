@@ -99,7 +99,7 @@ function clearTemps(root: string) {
 }
 
 /** drain is durable before waiting for session. Nothing else has been touched. */
-export function cancelDrain(root: string) {
+export function cancelDrain(root: string, reason: Operation["reason"] | "INTERRUPTED" = "INTERRUPTED") {
   const tx = readOperation(root);
   valid(tx.phase === "drain");
   metadata(root, tx);
@@ -110,6 +110,9 @@ export function cancelDrain(root: string) {
   fs.plain(join(p.active, "data"), true);
   checkWrites(root);
   clearTemps(root);
+  fs.atomicWrite(join(root, resultFile), JSON.stringify({
+    schema: 1, kind: tx.kind, result: "restored", reason,
+  }));
   unlinkSync(join(root, block));
 }
 

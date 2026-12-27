@@ -1,4 +1,7 @@
-/** Root-only offline update helper. Trust is fixed at build time. */
+/** Root-only update helper. Trust is fixed at build time. */
+import { writeSync } from "node:fs";
+import { receiveFeed } from "./feed.ts";
+import { restartDesktop, waitForDesktop, withFeedLease } from "./windows.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { isSha256Hex, failureCode, requireUpdate, UpdateRefusal } from "./contract.ts";
 import { block, idleUndo, pendingStatus, recover, tornWrite } from "./recover.ts";
@@ -218,7 +221,56 @@ export function runUpdaterCli(argv = process.argv.slice(2)): void {
   }
 }
 
+// A single private pipe to the native parent. Never relay paths or exception text.
+function send(value: object) {
+  const line = Buffer.from(JSON.stringify(value) + "\n");
+  requireUpdate(writeSync(1, line) === line.length, "SHUTDOWN_FAILED", "Desktop pipe closed");
+}
+
+async function runFeed(args: string[]) {
+  const rootPath = resolveOwnManagedRoot();
+  const trust = embeddedTrust(); // always before acquiring the lease or touching the network
+  const [command, digest, pid, mode] = args;
+  const installing = command === "feed-install";
+  requireUpdate(installing ? args.length === 4 && isSha256Hex(digest) &&
+    /^[1-9][0-9]{0,9}$/.test(pid!) && Number(pid) <= 0xffffffff &&
+    (mode === "background" || mode === "normal") : args.length === 1,
+    "INVALID_ARGUMENTS", "Invalid feed operation");
+  let exited = false;
+  try {
+    const status = await withFeedLease(rootPath, () => receiveFeed({
+      rootPath, trust, host: windowsHostFs,
+      get: (url, init) => fetch(url, { ...init, tls: { rejectUnauthorized: true } }),
+      install: installing ? {
+        digest: digest!,
+        progress: (downloaded, total) => send({ state: "download", downloaded, total }),
+        apply(bundle) {
+          send({ state: "verify" });
+          apply(bundle, app => {
+            waitForDesktop(join(app, "aliasmode.exe"), Number(pid), () => send({ state: "drain" }));
+            exited = true;
+          });
+        },
+      } : undefined,
+    }));
+    if (!installing) send(status);
+  } finally {
+    // All locks released. The stable launcher also reconciles a pending journal.
+    if (exited) restartDesktop(rootPath, mode === "background");
+  }
+}
+
 if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args[0] === "feed-check" || args[0] === "feed-install") {
+    try {
+      await runFeed(args);
+    } catch (error) {
+      try { send({ state: "refused", code: failureCode(error) }); } catch { /* parent exited */ }
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   try {
     runUpdaterCli();
     process.exit(0);
