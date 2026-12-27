@@ -5,7 +5,6 @@ import { Database } from "bun:sqlite";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { closeSync, cpSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { importLocal } from "../import.ts";
 import { receiveFeed, type FeedRequest } from "./feed.ts";
 import { apply as applyFeed } from "./transaction.ts";
 import { withFeedLease } from "./windows.ts";
@@ -131,11 +130,10 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   expect(decision.candidate.forkBuild).toBe(2);
   expect(update([...firstApply, "--expected-digest", "0".repeat(64)], 1).code).toBe("PINNED_HASH_MISMATCH");
   update([...firstApply, "--expected-digest", decision.digest]);
-  const old = active();
-  const pair = join(root, "sets", old);
-  const data = join(pair, "data");
-  expect(readdirSync(data)).toEqual([]);
-  const proof = readFileSync(join(pair, originFile));
+  const empty = active();
+  const beforeImport = join(root, "sets", empty);
+  expect(readdirSync(join(beforeImport, "data"))).toEqual([]);
+  const proof = readFileSync(join(beforeImport, originFile));
   expect(JSON.parse(proof.toString())).toMatchObject({
     signerKeyId: keyId, manifestSha256: packed.manifestSha256, packageSha256: packed.packageSha256,
   });
@@ -147,9 +145,15 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   const seed = new Database(db);
   seed.exec("INSERT INTO profiles(id, fingerprint_seed) VALUES('synthetic',1)");
   seed.close();
-  const app = join(pair, "app");
-  expect(await importLocal(join(app, "aliasmode-sidecar.exe"), source, first.appVersion,
-    async () => ({ records: [], incomplete: false }), { root, pair, app, data })).toBe(1);
+  const command = ["portable-import", "--from", source, "--version", first.appVersion];
+  expect(JSON.parse(run("aliasmode-cli.exe", command)).imported).toBe(1);
+  const old = active();
+  expect(old).not.toBe(empty);
+  const pair = join(root, "sets", old);
+  const app = join(pair, "app"), data = join(pair, "data");
+  expect(readFileSync(join(pair, originFile))).toEqual(proof);
+  expect(update(["rollback", "--confirm"], 1).code).toBe("NO_UNDO");
+  expect(active()).toBe(old);
   const imported = new Database(join(data, "profiles.sqlite"));
   imported.exec("ALTER TABLE profiles DROP COLUMN pending_cookies_json");
   imported.close();

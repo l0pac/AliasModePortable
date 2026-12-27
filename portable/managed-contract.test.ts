@@ -48,7 +48,8 @@ test("only the exact relative pointer and idle journal are admissible", () => {
 });
 
 test("incomplete writes and ambiguous markers block admission", () => {
-  for (const file of ["journal.json.tmp", "current.json.tmp", "portable.txt", "portable", "update.block", "update.block.tmp", "update-work"]) {
+  for (const file of ["import.block", "import.block.tmp", "import-result.json.tmp",
+    "journal.json.tmp", "current.json.tmp", "portable.txt", "portable", "update.block", "update.block.tmp", "update-work"]) {
     const { write, check } = fixture();
     write(file, "");
     expect(check).toThrow();

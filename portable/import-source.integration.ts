@@ -14,6 +14,7 @@ afterEach(() => {
 
 const stopped = () => ({ records: [], incomplete: false });
 function fixture(old = false) {
+  mkdirSync(join(import.meta.dir, "../target"), { recursive: true });
   const dir = mkdtempSync(join(import.meta.dir, "../target/source-"));
   roots.push(dir);
   const root = join(dir, "root"), from = join(dir, "данные"), stage = join(dir, "stage");

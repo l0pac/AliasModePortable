@@ -90,7 +90,7 @@ function checkRelease(installed: InstalledManagedState, trust: Trust) {
 function ensureStopped(root: string) {
   const feed = join(root, "feed.lock");
   if (fs.exists(feed)) openSource(feed)();
-  for (const name of [block, "portable", "portable.txt", ...pendingWrites.filter(n =>
+  for (const name of [block, "portable", "portable.txt", "app", "data", ...pendingWrites.filter(n =>
     n !== "current.json.tmp" && n !== "journal.json.tmp")]) absent(root, name);
   valid(fs.readSmallFile(join(root, marker), 1024).toString() === JSON.stringify(managedMarker));
   fs.plain(join(root, "sets"), true);
@@ -161,6 +161,15 @@ function reconcile(root: string, trust: Trust, reason = "INTERRUPTED") {
   }
   if (!committed && published) valid(scratch && tx.workspace);
   const temps = [temp, resultTemp, "current.json.tmp", "journal.json.tmp"];
+  for (const [file, expected, possible] of [
+    ["current.json.tmp", pointer(tx.next), !committed && published],
+    ["journal.json.tmp", journal(tx.next), committed],
+  ] as const) {
+    if (fs.exists(join(root, file))) {
+      const partial = fs.readSmallFile(join(root, file), 1024);
+      valid(possible && partial.equals(Buffer.from(expected).subarray(0, partial.length)));
+    }
+  }
   for (const name of [record, result, undoFile, "current.json", "journal.json", ...temps]) {
     const file = join(root, name);
     if (fs.exists(file)) { fs.plain(file, false); probeUnused(file, false); }
@@ -252,14 +261,15 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     source.verifyCopy(data);
     valid(readdirSync(data).every(n => ["profiles", "profiles.sqlite", "extensions", "config.json", "tray.json", "tmp"].includes(n)));
     if (fs.exists(join(data, "tmp"))) valid(!readdirSync(join(data, "tmp")).length);
+    const appSha256 = treeHash(installed.app);
     const summary = JSON.stringify({
       schema: 1, from: source.version, to: ALIASMODE_VERSION, entries: source.count, bytes: source.bytes,
       profiles: source.profiles, keySkipped: source.keySkipped, sourceSha256: source.digest,
-      dataSha256: treeHash(data), appSha256: treeHash(installed.app), originSha256: hashFileOnDisk(join(pair, originFile)),
+      dataSha256: treeHash(data), appSha256, originSha256: hashFileOnDisk(join(pair, originFile)),
     });
     fs.atomicWrite(join(data, manifest), summary);
     valid(fs.readSmallFile(join(data, manifest), 4096).toString() === summary);
-    valid(treeHash(join(staged, "app")) === treeHash(installed.app) &&
+    valid(treeHash(join(staged, "app")) === appSha256 &&
       hashFileOnDisk(join(staged, originFile)) === hashFileOnDisk(join(pair, originFile)));
     tx.destination = treeHash(staged);
     save(root, tx);
@@ -268,6 +278,10 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     valid(treeHash(p.candidate) === tx.destination && treeHash(pair) === tx.source &&
       !readdirSync(installed.data).length && floor(root) === tx.floor);
     source.verify();
+    valid(fs.readSmallFile(join(root, "current.json"), 1024).toString() === pointer(activeKey) &&
+      fs.readSmallFile(join(root, "journal.json"), 1024).toString() === journal(activeKey) &&
+      serialize(read(root)) === serialize(tx));
+    absent(root, "current.json.tmp");
     fs.atomicWrite(join(root, "current.json"), pointer(tx.next));
   } catch (error) {
     if (reconcile(root, trust, refusal(error)) === "committed") return;
@@ -286,7 +300,7 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
     idleUndo(root, installed.activeKey);
     if (preview) {
       return candidates.map(candidate => {
-        const info: Preview = { ...candidate, destination: join(root, "sets", "<new>", "data"),
+        const info: Preview = { ...candidate, destination: join(root, "sets", "{new-set}", "data"),
           bytes: null, modified: null, localApiKey: null, reason: null };
         try {
           withSource(root, candidate, skipKey, scan, source => {
@@ -298,6 +312,7 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
       });
     }
     try {
+      if (readdirSync(installed.data).length) throw new ImportError("Use an unused package. Import never merges profiles.");
       return withSource(root, candidates[0]!, skipKey, scan, source => {
         activate(installed, source, trust);
         return { imported: source.profiles, version: source.version };

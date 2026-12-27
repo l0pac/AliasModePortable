@@ -279,6 +279,9 @@ function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[str
     $env:ALIASMODE_PORTABLE_DATA = $null
   }
 
+  & "$root\aliasmode-cli.exe" portable-import --from $source --version $version 2>$null
+  if ($LASTEXITCODE -eq 0) { throw 'Import accepted foreign set' }
+  [IO.Directory]::Move($inactive, (Join-Path $base 'inactive-fixture'))
   # Another process mentions this exact source. The root CLI must not
   # accidentally suppress it when excluding its own forwarding command line.
   $start = [Diagnostics.ProcessStartInfo]::new((Get-Command bun.exe).Source)
@@ -425,6 +428,13 @@ if ($Managed) {
 }
 & $importer portable-import --from $source --version $version
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before) { throw 'Offline import failed' }
+if ($Managed) {
+  $previous = $pair
+  $pair = (Get-Content "$moved\current.json" -Raw | ConvertFrom-Json).pair.Replace('/','\')
+  if ($pair -ceq $previous -or $pair -cnotmatch '^sets\\[a-f0-9]{32}$') { throw 'Import did not switch pair' }
+  $active = Get-TestPair $moved
+  if (!(Test-Path "$active\data\import-manifest.json")) { throw 'Missing import manifest' }
+}
 if (Test-Path -LiteralPath "$active\data\storage-location.json") { throw 'Imported an external storage pointer' }
 & $importer portable-import --from $source --version $version 2>$null
 if ($LASTEXITCODE -eq 0) { throw 'Import overwrote an existing profile store' }

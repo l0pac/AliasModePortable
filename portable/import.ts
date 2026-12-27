@@ -5,7 +5,7 @@ import {
   constants, copyFileSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, readdirSync,
   readFileSync, renameSync, rmSync, statfsSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
 import { isSafeProfileId } from "../profile-id.ts";
 import { ProfileStore } from "../store.ts";
@@ -32,8 +32,12 @@ export function assertClosed(source: string, snapshot: HostProcessSnapshot | nul
   // line. Exclude only our OS parent at this exact, admitted launcher path.
   const forwarder = root && physicalPath(join(root, "aliasmode-cli.exe"), false);
   const prefix = source.toLowerCase().replaceAll("/", "\\");
+  // A portable GUI can have no --state-root in its command line.
+  const sibling = root && basename(source).toLowerCase() === "data"
+    ? join(dirname(source), "app").toLowerCase().replaceAll("/", "\\") + "\\" : null;
   if (exists(join(source, "agent-runtime.json")) || snapshot.records.some((p) => {
     if (p.pid === process.pid) return false;
+    if (sibling && p.executablePath?.toLowerCase().replaceAll("/", "\\").startsWith(sibling)) return true;
     if (forwarder && p.pid === process.ppid && p.executablePath && isAbsolute(p.executablePath) && p.executablePathExact !== false) {
       try {
         if (physicalPath(p.executablePath, false) === forwarder) return false;

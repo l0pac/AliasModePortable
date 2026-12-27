@@ -140,6 +140,7 @@ function snapshot(source: string, skipKey: boolean, info?: Preview) {
 export function withSource<T>(root: string, candidate: Candidate, skipKey: boolean, scan: Scan,
   run: (source: Source) => T, info?: Preview) {
   const source = sourcePath(root, candidate.from);
+  if (info) info.localApiKey = readdirSync(source).some(n => n.toLowerCase() === key);
   const closed = () => assertClosed(source, scan(), root);
   closed();
   const file = join(source, database);

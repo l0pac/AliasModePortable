@@ -65,7 +65,7 @@ function expectCode(fn: () => unknown, expectedCode: UpdateErrorCode): void {
 
 describe("client purity and compile-time trust boundaries", () => {
   test("client modules contain zero private-key, keygen, signing, or release-packaging code", () => {
-    for (const file of ["contract.ts", "trust.ts", "windows.ts", "archive.ts", "verify.ts", "cli.ts", "compile.ts", "recover.ts", "transaction.ts", "operation.ts", "tree.ts"]) {
+    for (const file of ["contract.ts", "trust.ts", "windows.ts", "archive.ts", "verify.ts", "cli.ts", "compile.ts", "recover.ts", "transaction.ts", "operation.ts", "tree.ts", "import-transaction.ts", "../import-source.ts"]) {
       const src = readFileSync(join(import.meta.dir, file), "utf8");
       expect(src).not.toContain("./release");
       expect(src).not.toContain("/recovery/");

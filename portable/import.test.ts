@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ALIASMODE_VERSION } from "../version.ts";
 import { ProfileStore } from "../store.ts";
 import { marker } from "./layout.ts";
-import { importLocal } from "./import.ts";
+import { assertClosed, importLocal } from "./import.ts";
 
 const created: string[] = [];
 afterEach(() => {
@@ -94,8 +94,7 @@ test("incompatible, busy and inconclusive sources fail without touching the dest
 });
 
 test("managed import never excludes a different process by name, PID or path alone", async () => {
-  const { exe, source, pkg, data } = fixture();
-  const managed = { root: pkg, pair: pkg, app: join(pkg, "app"), data };
+  const { source, pkg, data } = fixture();
   mkdirSync(data);
   const parent = { pid: process.ppid, executablePath: join(pkg, "aliasmode-cli.exe"),
     commandLine: 'portable-import --from "' + source + '"' };
@@ -109,14 +108,17 @@ test("managed import never excludes a different process by name, PID or path alo
     { ...parent, executablePath: join(pkg, "other", "aliasmode-cli.exe") },
     { ...parent, executablePathExact: false },
   ]) {
-    await expect(importLocal(exe, source, ALIASMODE_VERSION, async () => ({
+    expect(() => assertClosed(source, {
       incomplete: false, records: [other],
-    }), managed)).rejects.toThrow("Close");
+    }, pkg)).toThrow("Close");
     expect(readdirSync(data)).toEqual([]);
   }
-  expect(await importLocal(exe, source, ALIASMODE_VERSION, async () => ({
+  expect(() => assertClosed(source, {
     incomplete: false, records: [parent],
-  }), managed)).toBe(1);
+  }, pkg)).not.toThrow();
+  expect(() => assertClosed(join(source, "data"), { incomplete: false, records: [{
+    pid: 1234567, executablePath: join(source, "app", "aliasmode.exe"), commandLine: "--background",
+  }] }, pkg)).toThrow("Close");
 });
 
 test("changes during staging abort the import and discard only its temporary copy", async () => {
