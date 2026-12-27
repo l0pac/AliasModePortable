@@ -117,6 +117,9 @@ fn valid_id(id: &str) -> bool {
 }
 
 const PENDING: &[&str] = &[
+    "import.block",
+    "import.block.tmp",
+    "import-result.json.tmp",
     "update.block",
     "update.block.tmp",
     "journal.json.tmp",
@@ -189,7 +192,7 @@ fn active(root: &Path) -> io::Result<PathBuf> {
 
 // Inspect parents from the drive down *before* asking Windows for the long,
 // on-disk spelling. Never canonicalize through a junction or file link.
-pub(crate) fn physical_exe(path: &Path) -> io::Result<PathBuf> {
+pub fn physical_exe(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
     supported_volume(path)?;
     for dir in path
@@ -281,9 +284,9 @@ impl Session {
             .ok_or_else(|| io::Error::other("Missing portable root"))?;
         // Never allow an interactive launch through the private probe copy.
         if root.file_name() == Some("update-work".as_ref())
-            && root
-                .parent()
-                .is_some_and(|p| absent(p, "update.block").is_err())
+            && root.parent().is_some_and(|p| {
+                absent(p, "update.block").is_err() || absent(p, "import.block").is_err()
+            })
         {
             let args = env::args_os().skip(1).collect::<Vec<_>>();
             let probe = match name {

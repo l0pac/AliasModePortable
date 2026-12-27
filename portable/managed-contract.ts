@@ -32,8 +32,9 @@ export const pendingWrites = [
   "update-result.json.tmp", "revocation-state.json.tmp",
 ] as const;
 
+export const importPending = ["import.block", "import.block.tmp", "import-result.json.tmp"] as const;
 export function select(root: string, expectedApp: string, checked: Check) {
-  for (const name of ["update.block", "update-work", ...pendingWrites, "portable", "portable.txt"]) absent(root, name);
+  for (const name of ["update.block", "update-work", ...pendingWrites, ...importPending, "portable", "portable.txt"]) absent(root, name);
   if (read(root, marker, checked) !== JSON.stringify(manifest)) throw new Error("Invalid managed portable marker");
   const current = read(root, "current.json", checked);
   const key = /^\{"pair":"sets\/([a-f0-9]{32})"\}$/.exec(current)?.[1];

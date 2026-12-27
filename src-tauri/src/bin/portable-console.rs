@@ -1,6 +1,6 @@
 #[path = "../forward.rs"]
 mod forward;
-use aliasmode_desktop::managed::Session;
+use aliasmode_desktop::managed::{physical_exe, Session};
 use std::{env, io, process::Command};
 
 fn launch() -> io::Result<()> {
@@ -14,6 +14,21 @@ fn launch() -> io::Result<()> {
         })
         .ok_or_else(|| io::Error::other("Unknown portable launcher"))?;
     let session = Session::launcher(name)?;
+    if name == "aliasmode-cli.exe"
+        && env::args_os().nth(1).as_deref() == Some("portable-import".as_ref())
+    {
+        // The stable helper owns all three locks and revalidates the selected
+        // app/data context under the gate. No executable in the old set runs.
+        let root = session.app.ancestors().nth(3).unwrap();
+        let helper = root.join("AliasModeUpdate.exe");
+        if physical_exe(&helper)? != helper {
+            return Err(io::Error::other("Invalid import helper"));
+        }
+        let mut command = Command::new(helper);
+        command.args(env::args_os().skip(1)).current_dir(root);
+        drop(session);
+        return Err(forward::run(command));
+    }
     let mut command = Command::new(session.app.join("aliasmode-sidecar.exe"));
     if name == "aliasmode-mcp.exe" {
         command.arg("__mcp");

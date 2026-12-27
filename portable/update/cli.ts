@@ -6,7 +6,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isSha256Hex, failureCode, requireUpdate, UpdateRefusal } from "./contract.ts";
 import { block, idleUndo, pendingStatus, recover, tornWrite } from "./recover.ts";
 import { apply, decisionDigest, rollback } from "./transaction.ts";
-import { embeddedTrust } from "./trust.ts";
+import { embeddedTrust, importTrust } from "./trust.ts";
+import { importPendingAt, managedImport, recoverImport } from "./import-transaction.ts";
+import { refusal } from "../import-source.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
 
@@ -205,7 +207,11 @@ export function runUpdaterCli(argv = process.argv.slice(2)): void {
     runCheck(rest, command === "apply");
   } else if (command === "recover") {
     requireUpdate(rest.length === 0, "INVALID_ARGUMENTS", "Expected recover");
-    console.log(JSON.stringify({ ok: true, mode: command, result: recover(resolveOwnManagedRoot(), embeddedTrust()) }));
+    const root = resolveOwnManagedRoot();
+    const trust = importTrust();
+    const result = importPendingAt(root) || !trust
+      ? recoverImport(root, trust) : recover(root, trust);
+    console.log(JSON.stringify({ ok: true, mode: command, result }));
   } else if (command === "rollback") {
     requireUpdate(rest.length === 1 && rest[0] === "--confirm", "INVALID_ARGUMENTS", "Confirmation required");
     console.log(JSON.stringify({ ok: true, mode: command, ...rollback(resolveOwnManagedRoot(), embeddedTrust()) }));
@@ -262,6 +268,17 @@ async function runFeed(args: string[]) {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  if (args[0] === "portable-import") {
+    try {
+      const { readWindowsProcessSnapshotNative } = await import("../../launcher.ts");
+      const result = managedImport(resolveOwnManagedRoot(), args.slice(1), readWindowsProcessSnapshotNative, importTrust());
+      console.log(JSON.stringify(result));
+      process.exit(0);
+    } catch (error) {
+      console.error("Import refused:", refusal(error));
+      process.exit(1);
+    }
+  }
   if (args[0] === "feed-check" || args[0] === "feed-install") {
     try {
       await runFeed(args);

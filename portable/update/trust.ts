@@ -201,6 +201,13 @@ export function embeddedTrust(): ValidatedTrustConfig {
   return parseAndValidateTrustConfig(rawJson);
 }
 
+// Only an explicitly keyless local bootstrap can import without update trust.
+// Malformed nonempty configurations always fail, including during recovery.
+export function importTrust() {
+  return typeof ALIASMODE_UPDATE_TRUST_JSON === "string" && ALIASMODE_UPDATE_TRUST_JSON === ""
+    ? undefined : embeddedTrust();
+}
+
 export function verifyDetachedEd25519(
   payloadBytes: Uint8Array,
   signatureBytes: Uint8Array,

@@ -1,7 +1,7 @@
 import { readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { marker } from "../layout.ts";
-import { journal, pointer, pendingWrites as temps } from "../managed-contract.ts";
+import { importPending, journal, pointer, pendingWrites as temps } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { MAX_STATE_BYTES, REVOCATION_STATE_FILE, sha256Hex } from "./contract.ts";
 import { decode, decodeUndo, encode, nextUndo, valid, type Operation, type Undo } from "./operation.ts";
@@ -62,6 +62,7 @@ export function floorHash(root: string) {
 }
 
 function metadata(root: string, tx: Operation) {
+  for (const name of importPending) valid(!fs.exists(join(root, name)));
   const read = (file: string) => fs.readSmallFile(join(root, file), 1024).toString();
   valid(read(marker) === JSON.stringify(managedMarker) && floorHash(root) === tx.floor);
   for (const name of ["portable", "portable.txt"]) valid(!fs.exists(join(root, name)));

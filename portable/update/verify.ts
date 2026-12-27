@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, writeSync } from "node:fs";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
-import { journal as expectedIdleJournal, pendingWrites } from "../managed-contract.ts";
+import { journal as expectedIdleJournal, pendingWrites, importPending } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { readOrigin } from "./origin.ts";
 import { streamVerifyPackage } from "./archive.ts";
@@ -129,6 +129,7 @@ export interface MaterializedStagingApp {
 }
 
 const FORBIDDEN_ROOT_ENTRIES = [
+  ...importPending,
   "update.block",
   ...pendingWrites,
   "update-work",
@@ -192,6 +193,14 @@ export function inspectInstalledManagedRoot(
     "Managed root has pending transaction recovery or invalid journal",
   );
 
+  return inspectManagedPair(root, activeKey, trust, host);
+}
+
+// Pair-level checks shared by idle admission and import recovery. Callers must
+// independently validate their exact root marker, pointer and journal state.
+export function inspectManagedPair(root: string, activeKey: string, trust?: ValidatedTrustConfig,
+  host: HostFs = windowsHostFs): InstalledManagedState {
+  requireUpdate(/^[a-f0-9]{32}$/.test(activeKey), "INVALID_INSTALLED_ROOT", "Invalid set key");
   for (const lockName of ["gate.lock", "session.lock", "access.lock"]) {
     host.plain(join(root, lockName), false);
   }

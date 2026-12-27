@@ -22,13 +22,15 @@ if (import.meta.main) {
       if (managed) {
         const { basename, dirname, join } = await import("node:path");
         const { existsSync } = await import("node:fs");
-        if (basename(managed.root) === "update-work" && existsSync(join(dirname(managed.root), "update.block")) &&
+        if (basename(managed.root) === "update-work" &&
+            ["update.block", "import.block"].some(name => existsSync(join(dirname(managed.root), name))) &&
             !probing && !(mode === MCP_MODE && args.length === 1 && args[0] === "version")) throw new Error();
       }
       // Import needs admission too, but never initialize the empty destination first.
       if (mode === "portable-import") {
+        if (managed) throw new Error("Use the root aliasmode-cli.exe portable-import command.");
         const { importCommand } = await import("./portable/import.ts");
-        await importCommand(args, managed);
+        await importCommand(args);
         process.exit(0);
       }
       Object.assign(process.env, portableLayout(process.execPath, process.argv.slice(2), managed?.pair));

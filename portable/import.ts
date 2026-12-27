@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
   constants, copyFileSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, readdirSync,
-  readFileSync, renameSync, rmdirSync, rmSync, statfsSync,
+  readFileSync, renameSync, rmSync, statfsSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
@@ -12,7 +12,6 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { HostProcessSnapshot } from "../launcher.ts";
 import { packageRoot, physicalPath, plain } from "./layout.ts";
-import type { Managed } from "./managed-contract.ts";
 
 type Scan = () => Promise<HostProcessSnapshot | null>;
 type Entry = { name: string; directory: boolean; bytes: number };
@@ -100,19 +99,18 @@ function checkCopy(stage: string) {
   }
 }
 
-export async function importLocal(executable: string, from: string, version: string, scan: Scan, managed?: Managed) {
-  const root = managed?.pair ?? packageRoot(executable);
+export async function importLocal(executable: string, from: string, version: string, scan: Scan) {
+  const root = packageRoot(executable);
   const target = join(root, "data");
   if (version !== ALIASMODE_VERSION) throw new ImportError("Source and portable application versions must match.");
   if (!isAbsolute(from)) throw new ImportError("Specify an absolute source folder.");
   const source = physicalPath(resolve(from), true);
-  const packageDir = managed?.root ?? root;
-  if (contains(source, packageDir) || contains(packageDir, source)) throw new ImportError("Overlapping source and destination.");
-  if (managed ? readdirSync(target).length !== 0 : exists(target)) {
+  if (contains(source, root) || contains(root, source)) throw new ImportError("Overlapping source and destination.");
+  if (exists(target)) {
     throw new ImportError("Use an unused package. Import never merges profiles.");
   }
   plain(source, true);
-  assertClosed(source, await scan(), managed?.root);
+  assertClosed(source, await scan());
   const entries = inventory(source);
   const disk = statfsSync(root);
   const bytes = entries.reduce((sum, entry) => sum + Math.ceil(entry.bytes / disk.bsize) * disk.bsize, 0);
@@ -133,16 +131,13 @@ export async function importLocal(executable: string, from: string, version: str
       }
     }
     const count = checkCopy(stage);
-    assertClosed(source, await scan(), managed?.root);
+    assertClosed(source, await scan());
     if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) throw new ImportError("Source changed during import.");
     for (const [name, hash] of hashes) {
       if (await digest(join(source, name)) !== hash) throw new ImportError("Source changed during import.");
     }
-    assertClosed(source, await scan(), managed?.root);
-    // Managed admission holds access.lock exclusively. Never remove populated
-    // data. A crash in this gap leaves missing data and blocks future startup.
-    if (managed) rmdirSync(target);
-    else if (exists(target)) throw new ImportError("Another process initialized the destination.");
+    assertClosed(source, await scan());
+    if (exists(target)) throw new ImportError("Another process initialized the destination.");
     renameSync(stage, target);
     committed = true;
     return count;
@@ -151,13 +146,13 @@ export async function importLocal(executable: string, from: string, version: str
   }
 }
 
-export async function importCommand(args: string[], managed?: Managed) {
+export async function importCommand(args: string[]) {
   try {
     if (args.length !== 4 || args[0] !== "--from" || args[2] !== "--version") {
       throw new ImportError("Use portable-import --from <offline data folder> --version <source version>");
     }
     const { readHostProcessSnapshot } = await import("../launcher.ts");
-    const count = await importLocal(process.execPath, args[1]!, args[3]!, readHostProcessSnapshot, managed);
+    const count = await importLocal(process.execPath, args[1]!, args[3]!, readHostProcessSnapshot);
     console.log("Imported Local profiles:", count);
   } catch (error) {
     console.error(error instanceof ImportError ? error.message : "Import failed. Check source files, database integrity and permissions.");

@@ -6,12 +6,16 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { Managed } from "./managed-contract.ts";
 import { plain } from "./layout.ts";
+import { checkDatabase, legacy } from "./import-source.ts";
 
 export function checkCandidate(candidate: Managed, version: string, migrate: boolean) {
   const { root, data } = candidate;
   if (basename(root) !== "update-work" || version !== ALIASMODE_VERSION ||
       process.env.ALIASMODE_DATA_DIR !== data || process.env.ALIASMODE_STATE_ROOT !== data) throw new Error();
-  plain(join(dirname(root), "update.block"), false);
+  const parent = dirname(root);
+  const blocks = ["update.block", "import.block"].filter(name => existsSync(join(parent, name)));
+  if (blocks.length !== 1) throw new Error();
+  plain(join(parent, blocks[0]!), false);
   const profiles = join(data, "profiles.sqlite");
   const pending = join(data, "pending-sync.sqlite");
   // A constructor with create:true must never turn missing or truncated
@@ -21,6 +25,15 @@ export function checkCandidate(candidate: Managed, version: string, migrate: boo
       plain(file, false);
       if (statSync(file).size < 100) throw new Error();
     } else if (["-wal", "-shm", "-journal"].some(s => existsSync(file + s))) throw new Error();
+  }
+  if (blocks[0] === "import.block") {
+    // A read-only SQLite connection still creates WAL/SHM beside a sealed
+    // database. Check detached images on both sides of the actual migration.
+    if (!migrate || existsSync(pending) || ["-wal", "-shm", "-journal"].some(s => existsSync(profiles + s))) throw new Error();
+    checkDatabase(data, legacy);
+    new ProfileStore(profiles).close();
+    checkDatabase(data, version);
+    return;
   }
   if (migrate) {
     const folders = join(data, "profiles");

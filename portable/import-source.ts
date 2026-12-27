@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
 import type { HostProcessSnapshot } from "../launcher.ts";
@@ -8,7 +8,7 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import { assertClosed, ImportError } from "./import.ts";
 import { RESERVED_DEVICE_PATTERN, sha256Hex, UpdateRefusal } from "./update/contract.ts";
-import { copyFile, copyTree, inventory } from "./update/tree.ts";
+import { copyFile, inventory } from "./update/tree.ts";
 import { hashFileOnDisk } from "./update/verify.ts";
 import { isSubpathOf, openSource, windowsHostFs as fs } from "./update/windows.ts";
 
@@ -103,7 +103,8 @@ function entries(data: string, probe: boolean) {
   for (const name of dirs) {
     const dir = join(data, name);
     if (name === "extensions" && !fs.exists(dir)) continue;
-    for (const item of inventory(dir, false, 70, n => n.toLowerCase() === key)) {
+    for (const item of inventory(dir, false, 70, n => n.toLowerCase() === key ||
+      /(?:\.sqlite|\.db)-(?:shm|wal|journal)$/i.test(n))) {
       add(item.path ? name + "/" + item.path : name, item.dir, item.size);
     }
   }
@@ -158,10 +159,12 @@ export function withSource<T>(root: string, candidate: Candidate, skipKey: boole
       version: candidate.version, bytes: before.bytes, count: before.items.length, profiles: ids.length,
       keySkipped: before.keyPresent, digest: sha256Hex(JSON.stringify(contents(before.items))), verify,
       copy(data) {
+        // Never rediscover files while copying. In particular a newly
+        // introduced key must not be opened even if verification later fails.
         for (const { path, hash } of before.items) {
-          if (path.includes("/")) continue;
           const from = join(source, path), to = join(data, path);
-          if (hash === null) copyTree(from, to);
+          fs.physicalPath(from, hash === null);
+          if (hash === null) mkdirSync(to);
           else copyFile(from, to);
         }
         check(JSON.stringify(contents(entries(data, false))) === JSON.stringify(contents(before.items)),

@@ -79,6 +79,10 @@ function checkSpaceBeforeDrain(root: string, pair: string, report: VerifiedUpdat
 function prepareWorkspace(root: string, tx: Operation) {
   const { scratch } = paths(root, tx);
   mkdirSync(scratch);
+  return initializeWorkspace(root, scratch, tx.next);
+}
+
+export function initializeWorkspace(root: string, scratch: string, next: string) {
   for (const dir of ["sets", "roaming", "local", "temp"]) mkdirSync(join(scratch, dir));
   for (const name of [marker, ...launchers]) {
     const file = join(scratch, name);
@@ -86,15 +90,15 @@ function prepareWorkspace(root: string, tx: Operation) {
     valid(hashFileOnDisk(file) === hashFileOnDisk(join(root, name)));
   }
   for (const name of ["session.lock", "access.lock", "gate.lock"]) fs.atomicWrite(join(scratch, name), "");
-  fs.atomicWrite(join(scratch, "current.json"), pointer(tx.next));
-  fs.atomicWrite(join(scratch, "journal.json"), journal(tx.next));
-  return join(scratch, "sets", tx.next);
+  fs.atomicWrite(join(scratch, "current.json"), pointer(next));
+  fs.atomicWrite(join(scratch, "journal.json"), journal(next));
+  return join(scratch, "sets", next);
 }
 
 // Process exit and even an empty job can briefly precede the last image
 // section being released. Retry only the disposable probe tree. Gate,
 // session, access and preflight checks keep their separate admission rules.
-function verifyReleasedWorkspace(scratch: string) {
+export function verifyReleasedWorkspace(scratch: string) {
   const deadline = performance.now() + 3000;
   for (;;) {
     try {
