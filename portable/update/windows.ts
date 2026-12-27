@@ -260,7 +260,15 @@ export function probeUnused(path: string, directory: boolean) {
   k32.CloseHandle(handle);
 }
 
-export function withStoppedRoot<T>(root: string, action: () => T): T {
+// Read-only sharing probe. Never request write/delete access to an import source.
+export function openSource(path: string, shared = false) {
+  windowsPlain(path, false);
+  const handle = win().CreateFileW(fileName(path), 0x80000000, shared ? 1 : 0, null, 3, 0x00200000, null);
+  requireUpdate(handle !== -1n, "FILE_BUSY", "Source is busy or unreadable");
+  return () => { win().CloseHandle(handle); };
+}
+
+export function withStoppedRoot<T>(root: string, action: () => T, waitMs = 3000): T {
   function exclusive(name: string, wait: number, run: () => T): T {
     const path = join(root, name);
     windowsPlain(path, false);
@@ -274,7 +282,7 @@ export function withStoppedRoot<T>(root: string, action: () => T): T {
       Bun.sleepSync(100);
     }
   }
-  return exclusive("session.lock", 3000, () => exclusive("access.lock", 0, action));
+  return exclusive("session.lock", waitMs, () => exclusive("access.lock", 0, action));
 }
 
 // Start only an absolute, checked launcher. Keep the kernel process handle,

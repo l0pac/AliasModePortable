@@ -12,7 +12,7 @@ const buffer = Buffer.allocUnsafe(1024 * 1024);
 
 // Always finish the walk before the first copy/delete. No globbing, following
 // links, locale-dependent sorting, or calling recursive rm on a partial tree.
-export function inventory(root: string, probe = false, maxDepth = 84) {
+export function inventory(root: string, probe = false, maxDepth = 84, rejectName?: (name: string) => boolean) {
   const entries: Entry[] = [];
   function visit(path: string, dir: boolean, depth: number) {
     const full = join(root, path);
@@ -26,7 +26,7 @@ export function inventory(root: string, probe = false, maxDepth = 84) {
     const names = new Set<string>();
     for (const item of items.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const n = item.name;
-      requireUpdate(n.length > 0 && n.length <= 255 && !/[\u0000-\u001f<>:"/\|?*\uFFFD]|[. ]$/u.test(n) &&
+      requireUpdate(!rejectName?.(n) && n.length > 0 && n.length <= 255 && !/[\u0000-\u001f<>:"/\|?*\uFFFD]|[. ]$/u.test(n) &&
         !RESERVED_DEVICE_PATTERN.test(n) && !names.has(n.toUpperCase()), "UNSAFE_PATH", "Unsafe tree entry");
       names.add(n.toUpperCase());
       visit(path ? path + "/" + n : n, item.isDirectory(), depth + 1);

@@ -16,7 +16,7 @@ import type { Managed } from "./managed-contract.ts";
 
 type Scan = () => Promise<HostProcessSnapshot | null>;
 type Entry = { name: string; directory: boolean; bytes: number };
-class ImportError extends Error {}
+export class ImportError extends Error {}
 
 function exists(path: string) {
   return !!lstatSync(path, { throwIfNoEntry: false });
@@ -27,12 +27,11 @@ function contains(parent: string, child: string) {
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
 }
 
-async function assertClosed(source: string, scan: Scan, managed?: Managed) {
-  const snapshot = await scan();
+export function assertClosed(source: string, snapshot: HostProcessSnapshot | null, root?: string) {
   if (!snapshot || snapshot.incomplete) throw new ImportError("Cannot confirm that the source is closed.");
   // The forwarding CLI waits for this child with --from in its own command
   // line. Exclude only our OS parent at this exact, admitted launcher path.
-  const forwarder = managed && physicalPath(join(managed.root, "aliasmode-cli.exe"), false);
+  const forwarder = root && physicalPath(join(root, "aliasmode-cli.exe"), false);
   const prefix = source.toLowerCase().replaceAll("/", "\\");
   if (exists(join(source, "agent-runtime.json")) || snapshot.records.some((p) => {
     if (p.pid === process.pid) return false;
@@ -113,7 +112,7 @@ export async function importLocal(executable: string, from: string, version: str
     throw new ImportError("Use an unused package. Import never merges profiles.");
   }
   plain(source, true);
-  await assertClosed(source, scan, managed);
+  assertClosed(source, await scan(), managed?.root);
   const entries = inventory(source);
   const disk = statfsSync(root);
   const bytes = entries.reduce((sum, entry) => sum + Math.ceil(entry.bytes / disk.bsize) * disk.bsize, 0);
@@ -134,12 +133,12 @@ export async function importLocal(executable: string, from: string, version: str
       }
     }
     const count = checkCopy(stage);
-    await assertClosed(source, scan, managed);
+    assertClosed(source, await scan(), managed?.root);
     if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) throw new ImportError("Source changed during import.");
     for (const [name, hash] of hashes) {
       if (await digest(join(source, name)) !== hash) throw new ImportError("Source changed during import.");
     }
-    await assertClosed(source, scan, managed);
+    assertClosed(source, await scan(), managed?.root);
     // Managed admission holds access.lock exclusively. Never remove populated
     // data. A crash in this gap leaves missing data and blocks future startup.
     if (managed) rmdirSync(target);
