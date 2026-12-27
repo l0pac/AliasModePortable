@@ -39,6 +39,8 @@ The build refuses to replace an existing output under `dist`. It downloads the p
 
 ## Import into an unused package
 
+These instructions cover the simple package. For managed builds use the [root CLI and managed import instructions](MANAGED.md).
+
 The compiled sidecar accepts an explicit, offline Local data directory. Before starting the new package, close the source and its browsers, keep a separate backup and specify the actual source version. Run this from the new package root.
 
 ```powershell
