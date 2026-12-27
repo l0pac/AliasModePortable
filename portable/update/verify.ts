@@ -9,6 +9,7 @@ import { basename, dirname, join, parse, resolve } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
 import { journal as expectedIdleJournal, pendingWrites } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
+import { readOrigin } from "./origin.ts";
 import { streamVerifyPackage } from "./archive.ts";
 import {
   assertUpgradeAllowed,
@@ -66,6 +67,7 @@ export interface InstalledManagedState {
   forkBuild: number;
   gitRevision: string | null;
   releaseIdentity: ForkReleaseIdentity | null;
+  origin: ReturnType<typeof readOrigin>;
   revocationFloor: RevocationFloor;
 }
 
@@ -92,6 +94,7 @@ export interface VerifiedUpdateReport {
   manifest: UpdateManifest;
   manifestSha256: string;
   signatureDigest: string;
+  manifestSignature: string;
   manifestSignerKeyId: string;
   revocation: {
     sequence: number;
@@ -265,7 +268,8 @@ export function inspectInstalledManagedRoot(
   const revokedReleaseIds = new Set<string>();
 
   const persistedStatePath = join(root, REVOCATION_STATE_FILE);
-  if (host.exists(join(root, "undo.json"))) {
+  const origin = readOrigin(pair, host, trust);
+  if (origin || host.exists(join(root, "undo.json"))) {
     requireUpdate(host.exists(persistedStatePath), "INVALID_INSTALLED_ROOT", "Missing revocation state");
   }
   if (host.exists(persistedStatePath)) {
@@ -294,6 +298,7 @@ export function inspectInstalledManagedRoot(
     forkBuild,
     gitRevision,
     releaseIdentity,
+    origin,
     revocationFloor: {
       minSequence,
       minIssuedAtMs,
@@ -511,6 +516,7 @@ function verifyUpdatePackageAfterRevocation(
     },
     manifest,
     manifestSha256,
+    manifestSignature: manifestSigBytes.toString("utf8"),
     signatureDigest: sha256Hex(Buffer.concat([manifestSigBytes, revocation.signatureBytes])),
     manifestSignerKeyId: manifestSig.keyId,
     revocation: {

@@ -1,13 +1,18 @@
 /** Synthetic files and ephemeral signing identities for offline tests only. */
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
 import { journal as idleJournal, pointer as managedPointer } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_RELEASE_FILE, FORK_REPOSITORY, sha256Hex } from "./contract.ts";
+import { bootstrapOrigin, originFile } from "./origin.ts";
 import { deriveEd25519KeyIdentity } from "./release.ts";
 import { parseAndValidateTrustConfig, type TrustConfigInput, type ValidatedTrustConfig } from "./trust.ts";
+
+export function markBootstrap(release: string) {
+  writeFileSync(join(dirname(release), "..", originFile), bootstrapOrigin(readFileSync(release)));
+}
 
 export const TEST_CHANNEL = "test-isolated-unit";
 export const TEST_GIT_SHA = "556cf03a1b2c3d4e5f60718293a4b5c6d7e8f901";

@@ -32,6 +32,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { firefoxSha256 } from "../layout.ts";
+import { markBootstrap } from "./test-fixtures.ts";
 import { compileUpdater } from "./compile.ts";
 import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_RELEASE_FILE, FORK_REPOSITORY, sha256Hex, UpdateRefusal } from "./contract.ts";
 import { deriveEd25519KeyIdentity } from "./release.ts";
@@ -272,6 +273,7 @@ test(
           publishedAt,
         })),
       );
+      markBootstrap(copiedReleasePath);
       const updaterExe = join(localCopy, "AliasModeUpdate.exe");
 
       // 3. Normal keyless compiled AliasModeUpdate.exe MUST refuse all update operations
@@ -663,6 +665,7 @@ test(
       writeFileSync(join(localCopy, activePairRel, "app", FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
         channel, appVersion: "0.1.0-beta.81", forkBuild: 3, gitRevision, minRevocationSequence: 1, publishedAt,
       })));
+      markBootstrap(copiedReleasePath);
       cpSync(rev3Path, rev1Path, { force: true });
       cpSync(rev3SigPath, rev1SigPath, { force: true });
       const sameBuildRes = runExe(updaterExe, ["check", "--bundle-dir", bundleDir], sandbox, env);

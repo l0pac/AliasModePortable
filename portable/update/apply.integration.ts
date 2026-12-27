@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { ProfileStore } from "../../store.ts";
 import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_REPOSITORY, parseForkReleaseIdentity } from "./contract.ts";
 import { createCanonicalRevocationFile, deriveEd25519KeyIdentity, packManagedRelease, signPinnedArtifact } from "./release.ts";
+import { markBootstrap } from "./test-fixtures.ts";
 import { discard, treeHash } from "./tree.ts";
 import { block, floorHash, record } from "./recover.ts";
 import { windowsHostFs as fs } from "./windows.ts";
@@ -56,8 +57,10 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   const bundle = join(dir, "bundle");
   const next = { ...first, forkBuild: 2 };
   writeFileSync(identity, JSON.stringify(buildForkReleaseIdentity(next)));
+  markBootstrap(identity);
   const packed = packManagedRelease({ ...next, sourceManagedRoot: root, outputDir: bundle, compression: "raw" });
   writeFileSync(identity, original);
+  markBootstrap(identity);
   signPinnedArtifact({ kind: "manifest", artifactPath: packed.manifestPath, expectedSha256: packed.manifestSha256,
     privateKey, outputSigPath: packed.manifestPath + ".sig" });
   const rev = join(bundle, "revocations.json");

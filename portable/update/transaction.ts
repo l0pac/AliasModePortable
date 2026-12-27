@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { marker } from "../layout.ts";
 import { journal, pointer } from "../managed-contract.ts";
 import {
-  failureCode, FORK_RELEASE_FILE, matchesRevokedRelease, parseForkReleaseIdentity, parsePersistedRevocationState,
-  parseRevocationList, requireUpdate, REVOCATION_STATE_FILE, MAX_STATE_BYTES, UpdateRefusal,
+  failureCode, FORK_RELEASE_FILE, matchesRevokedRelease, parseForkReleaseIdentity, MAX_CLOCK_SKEW_MS,
+  parseUtcTimestamp, requireUpdate, REVOCATION_STATE_FILE, MAX_STATE_BYTES, UpdateRefusal,
 } from "./contract.ts";
+import { originFile, packageOrigin, readOrigin } from "./origin.ts";
 import { valid, type Operation, type Undo } from "./operation.ts";
 import {
   block, cancelDrain, floorHash, idleUndo, launchers, paths, preflight, readOperation, reconcile, record,
@@ -15,7 +16,7 @@ import { copyFile, copyTree, inventory, treeCost, treeHash } from "./tree.ts";
 import type { ValidatedTrustConfig } from "./trust.ts";
 import {
   extractCheckedPackage, hashFileOnDisk, inspectInstalledManagedRoot,
-  verifyUpdatePackageAndAdvanceRevocationFloor, verifyUpdatePackageUnderGate,
+  verifyPersistedBaseline, verifyUpdatePackageAndAdvanceRevocationFloor, verifyUpdatePackageUnderGate,
   type InstalledManagedState, type VerifiedUpdateReport, type VerifyUpdateOptions,
 } from "./verify.ts";
 import { ProbeStillStopping, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
@@ -52,6 +53,7 @@ function stage(root: string, tx: Operation, report: VerifiedUpdateReport, option
   runProbe(scratch, "aliasmode-cli.exe", ["__portable-migrate", report.manifest.appVersion], 42);
   inventory(scratch, true);
   valid(treeHash(stagingAppDir, report.manifest) === appHash);
+  fs.atomicWrite(join(staged, originFile), packageOrigin(report));
   return copyTree(staged, candidate);
 }
 
@@ -69,20 +71,38 @@ function selfCheck(root: string, tx: Operation, report: VerifiedUpdateReport) {
   treeHash(join(candidate, "app"), report.manifest);
 }
 
-function checkUndo(root: string, undo: Undo, trust: ValidatedTrustConfig) {
+export function checkUndo(installed: InstalledManagedState, undo: Undo, trust: ValidatedTrustConfig, now = Date.now()) {
+  const { root, revocationFloor: floor } = installed;
   const dir = join(root, "undo-" + undo.key);
   valid(treeHash(dir) === undo.digest);
   const identity = parseForkReleaseIdentity(fs.readSmallFile(join(dir, "app", FORK_RELEASE_FILE), 4096));
   valid(identity.channel === trust.channel);
-  // inspectInstalledManagedRoot authenticated this exact persisted baseline under gate.
-  const state = parsePersistedRevocationState(fs.readSmallFile(join(root, REVOCATION_STATE_FILE), MAX_STATE_BYTES));
-  const list = parseRevocationList(Buffer.from(state.revocationJson));
-  requireUpdate(!list.revokedReleases.some(rule => matchesRevokedRelease(rule, {
-    // Initial releases may have no package provenance. Refuse ambiguous
-    // hash-only revocations instead of treating an unknown hash as safe.
-    forkBuild: identity.forkBuild, appVersion: identity.appVersion,
-    manifestSha256: rule.manifestSha256 ?? "", packageSha256: rule.packageSha256 ?? "",
-  })), "RELEASE_REVOKED", "Saved build revoked");
+  const origin = readOrigin(dir, fs, trust);
+  const { list, payloadSha256 } = verifyPersistedBaseline(
+    fs.readSmallFile(join(root, REVOCATION_STATE_FILE), MAX_STATE_BYTES), trust);
+  const issued = parseUtcTimestamp(list.issuedAt);
+  requireUpdate(payloadSha256 === floor.persistedSha256 && issued >= floor.minIssuedAtMs &&
+    list.sequence >= Math.max(floor.minSequence, identity.minRevocationSequence),
+    "REVOCATION_ROLLBACK", "Revocation floor not met");
+  requireUpdate(issued <= now + MAX_CLOCK_SKEW_MS && now < parseUtcTimestamp(list.expiresAt),
+    "REVOCATION_STALE", "Refresh revocations before rollback");
+  if (origin) {
+    requireUpdate(!list.revokedKeys.some(key => key.keyId === origin.signerKeyId),
+      "KEY_REVOKED", "Saved signing key revoked");
+    requireUpdate(!list.revokedReleases.some(rule => matchesRevokedRelease(rule, {
+      ...identity, manifestSha256: origin.manifestSha256, packageSha256: origin.packageSha256,
+    })), "RELEASE_REVOKED", "Saved build revoked");
+    treeHash(join(dir, "app"), origin.manifest);
+  } else {
+    // Bootstrap has no authenticated package or signer. A rule is ambiguous
+    // unless the known version or build positively excludes it.
+    requireUpdate(!list.revokedKeys.length, "KEY_REVOKED", "Unknown bootstrap signing key");
+    requireUpdate(!list.revokedReleases.some(rule =>
+      (rule.forkBuild === undefined || rule.forkBuild === identity.forkBuild) &&
+      (rule.appVersion === undefined || rule.appVersion === identity.appVersion)),
+      "RELEASE_REVOKED", "Cannot exclude bootstrap revocation");
+  }
+  return identity;
 }
 
 function execute(root: string, installed: InstalledManagedState, trust: ValidatedTrustConfig,
@@ -101,9 +121,10 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
     withStoppedRoot(root, () => {
       try {
         preflight(root, tx);
-        valid(readdirSync(p.active).sort().join("/") === "app/data");
+        valid(readdirSync(p.active).sort().join("/") === "app/data/" + originFile);
+        if (installed.origin) treeHash(installed.app, installed.origin.manifest);
         if (previous) {
-          if (!report) checkUndo(root, previous, trust);
+          if (!report) checkUndo(installed, previous, trust);
           else valid(treeHash(p.previous!) === previous.digest);
         }
         checkSpace(root, p.active, report, previous);

@@ -33,7 +33,7 @@ import {
 import { embeddedTrust, parseAndValidateTrustConfig } from "./trust.ts";
 import {
   TEST_CHANNEL, TEST_EXPIRES_ISO, TEST_GIT_SHA, TEST_ISSUED_ISO, TEST_NOW_ISO, TEST_NOW_MS,
-  buildSyntheticCleanManagedRoot, createEphemeralTrust, syntheticPeX64,
+  buildSyntheticCleanManagedRoot, createEphemeralTrust, syntheticPeX64, markBootstrap,
 } from "./test-fixtures.ts";
 import { managedBuildTrust } from "./compile.ts";
 import { inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor, advanceRevocationFloor, materializeVerifiedApp, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
@@ -389,6 +389,7 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 1, gitRevision: TEST_GIT_SHA,
       minRevocationSequence: 1, publishedAt: TEST_NOW_ISO,
     })));
+    markBootstrap(installedIdentityPath);
     const installedIdentityBytes = readFileSync(installedIdentityPath);
     rmSync(installedIdentityPath);
     expectCode(
@@ -512,6 +513,7 @@ describe("reproducible packing, pinned signing, verification, revocation, and st
       channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 1, gitRevision: TEST_GIT_SHA,
       minRevocationSequence: 1, publishedAt: TEST_NOW_ISO,
     })));
+    markBootstrap(join(client, "sets", src.activeKey, "app", FORK_RELEASE_FILE));
     writeFileSync(join(src.appDir, FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity({
       channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 2, gitRevision: TEST_GIT_SHA,
       minRevocationSequence: 2, publishedAt: TEST_NOW_ISO,

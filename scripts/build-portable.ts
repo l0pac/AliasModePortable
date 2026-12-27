@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, w
 import { join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
+import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
 import { initialize } from "../portable/managed.ts";
 import { compileUpdater, managedBuildTrust } from "../portable/update/compile.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "../portable/update/contract.ts";
@@ -49,7 +50,9 @@ async function assemble(destination: string, profile: "debug" | "release", trust
       minRevocationSequence,
       publishedAt,
     });
-    writeFileSync(join(app, FORK_RELEASE_FILE), JSON.stringify(identity), { flag: "wx" });
+    const release = Buffer.from(JSON.stringify(identity));
+    writeFileSync(join(app, FORK_RELEASE_FILE), release, { flag: "wx" });
+    writeFileSync(join(app, "..", originFile), bootstrapOrigin(release), { flag: "wx" });
   }
   const copy = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe"]) copy(join(target, file), join(app, file));

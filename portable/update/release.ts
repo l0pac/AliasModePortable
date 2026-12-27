@@ -46,6 +46,7 @@ import {
   type SignatureDomain,
   type UpdateManifest,
 } from "./contract.ts";
+import { originFile, readOrigin } from "./origin.ts";
 import { windowsHostFs, type HostFs } from "./windows.ts";
 
 export interface PackManagedReleaseOptions {
@@ -174,6 +175,10 @@ function verifyCleanUnusedManagedRoot(
   const pairDir = join(setsDir, activeKey);
   host.plain(pairDir, true);
   const pairEntries = readdirSync(pairDir).sort();
+  if (pairEntries.includes(originFile)) {
+    requireUpdate(readOrigin(pairDir, host) === null, "SOURCE_NOT_CLEAN", "Expected a clean bootstrap");
+    pairEntries.splice(pairEntries.indexOf(originFile), 1);
+  }
   requireUpdate(
     pairEntries.length === 2 && pairEntries[0] === "app" && pairEntries[1] === "data",
     "SOURCE_NOT_CLEAN",

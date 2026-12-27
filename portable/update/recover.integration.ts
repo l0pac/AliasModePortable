@@ -15,13 +15,14 @@ import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, r
 import { copyTree, discard, inventory, treeHash } from "./tree.ts";
 import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
-import { apply, rollback } from "./transaction.ts";
+import { originFile, packageOrigin, readOrigin } from "./origin.ts";
+import { apply, checkUndo, rollback } from "./transaction.ts";
 import {
   TEST_CHANNEL, TEST_EXPIRES_ISO, TEST_GIT_SHA, TEST_ISSUED_ISO, TEST_NOW_ISO, TEST_NOW_MS,
-  buildSyntheticCleanManagedRoot, createEphemeralTrust,
+  buildSyntheticCleanManagedRoot, createEphemeralTrust, markBootstrap,
 } from "./test-fixtures.ts";
 import { createCanonicalRevocationFile, packManagedRelease, signPinnedArtifact } from "./release.ts";
-import { advanceRevocationFloor, inspectInstalledManagedRoot } from "./verify.ts";
+import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) discard(dir); });
@@ -239,9 +240,10 @@ function signedFixture() {
     outputSigPath: packed.manifestPath + ".sig" });
   writeFileSync(join(client.appDir, FORK_RELEASE_FILE),
     JSON.stringify(buildForkReleaseIdentity({ ...descriptor, forkBuild: 1 })));
-  const revocations = (sequence: number) => {
+  markBootstrap(join(client.appDir, FORK_RELEASE_FILE));
+  const revocations = (sequence: number, extra: Partial<Parameters<typeof createCanonicalRevocationFile>[0]> = {}) => {
     const rev = createCanonicalRevocationFile({ outputPath: join(dir, sequence + ".json"),
-      channel: TEST_CHANNEL, sequence, issuedAt: TEST_ISSUED_ISO, expiresAt: TEST_EXPIRES_ISO });
+      channel: TEST_CHANNEL, sequence, issuedAt: TEST_ISSUED_ISO, expiresAt: TEST_EXPIRES_ISO, ...extra });
     const detached = signPinnedArtifact({ kind: "revocation", artifactPath: rev.revocationPath,
       expectedSha256: rev.revocationSha256, privateKey: keys.revocationKey.pair.privateKey,
       outputSigPath: rev.revocationPath + ".sig" });
@@ -249,8 +251,71 @@ function signedFixture() {
   };
   const opts = { rootPath: root, manifestPath: packed.manifestPath, manifestSigPath: sig.sigPath,
     ...revocations(1), trust: keys.trust, nowMs: TEST_NOW_MS };
-  return { root, opts, revocations, client };
+  return { root, opts, revocations, client, descriptor, keys };
 }
+
+function savedPackage() {
+  const { root, opts, revocations, client, descriptor, keys } = signedFixture();
+  const report = verifyUpdatePackageAndAdvanceRevocationFloor(opts);
+  const key = "d".repeat(32);
+  const dir = join(root, "undo-" + key);
+  copyTree(join(root, "sets", client.activeKey), dir);
+  writeFileSync(join(dir, "app", FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity(descriptor)));
+  writeFileSync(join(dir, originFile), packageOrigin(report));
+  const undo = { active: client.activeKey, key, digest: treeHash(dir) };
+  writeFileSync(join(root, "undo.json"), encode(undo));
+  const inspect = () => inspectInstalledManagedRoot(root, opts.trust);
+  const check = (now = TEST_NOW_MS) => checkUndo(inspect(), undo, opts.trust, now);
+  return { root, opts, revocations, client, report, dir, undo, check, inspect, keys };
+}
+
+const reason = { reason: "test", revokedAt: TEST_ISSUED_ISO };
+for (const selector of ["manifestSha256", "packageSha256", "forkBuild", "keyId"] as const) {
+  test("rollback compares verified origin against " + selector + " and ignores unrelated revocations", () => {
+    const { check, report, revocations, opts } = savedPackage();
+    const other = { ...reason, manifestSha256: "f".repeat(64) };
+    const otherPackage = { ...reason, packageSha256: "e".repeat(64) };
+    const otherKey = { ...reason, keyId: "c".repeat(64) };
+    const unrelated = [other, otherPackage, { ...reason, forkBuild: 9 }];
+    advanceRevocationFloor({ ...opts, ...revocations(2, { revokedKeys: [otherKey], revokedReleases: unrelated }) });
+    expect(check().forkBuild).toBe(2);
+    const target = { forkBuild: 2, manifestSha256: report.manifestSha256,
+      packageSha256: report.manifest.package.sha256, keyId: report.manifestSignerKeyId };
+    advanceRevocationFloor({ ...opts, ...revocations(3, selector === "keyId" ?
+      { revokedKeys: [otherKey, { ...reason, keyId: target.keyId }], revokedReleases: unrelated } :
+      { revokedKeys: [otherKey], revokedReleases: [...unrelated, { ...reason, [selector]: target[selector] }] }) });
+    expect(check).toThrow(expect.objectContaining({ code: selector === "keyId" ? "KEY_REVOKED" : "RELEASE_REVOKED" }));
+  });
+}
+
+test("missing, substituted or corrupt origins cannot downgrade to bootstrap, stale floors deny rollback", () => {
+  const { root, opts, client, dir, check, undo, inspect, revocations } = savedPackage();
+  expect(() => check(Date.parse(TEST_EXPIRES_ISO))).toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
+  expect(() => check(Date.parse(TEST_ISSUED_ISO) - 600000)).toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
+  const state = inspect();
+  state.revocationFloor.minSequence = 2;
+  expect(() => checkUndo(state, undo, opts.trust, TEST_NOW_MS)).toThrow(expect.objectContaining({ code: "REVOCATION_ROLLBACK" }));
+  const proof = join(dir, originFile);
+  const raw = readFileSync(proof);
+  const active = join(root, "sets", client.activeKey, originFile);
+  const bootstrap = readFileSync(active);
+  unlinkSync(proof);
+  expect(check).toThrow();
+  expect(() => readOrigin(dir, fs, opts.trust)).toThrow();
+  writeFileSync(proof, bootstrap);
+  expect(() => readOrigin(dir, fs, opts.trust)).toThrow();
+  const broken = JSON.parse(raw.toString());
+  broken.signerKeyId = "f".repeat(64);
+  writeFileSync(proof, JSON.stringify(broken));
+  expect(() => readOrigin(dir, fs, opts.trust)).toThrow();
+  unlinkSync(active);
+  expect(inspect).toThrow();
+  writeFileSync(active, bootstrap);
+  markBootstrap(join(dir, "app", FORK_RELEASE_FILE));
+  undo.digest = treeHash(dir);
+  advanceRevocationFloor({ ...opts, ...revocations(2, { revokedReleases: [{ ...reason, packageSha256: "e".repeat(64) }] }) });
+  expect(check).toThrow(expect.objectContaining({ code: "RELEASE_REVOKED" }));
+});
 
 test("ENOSPC saving revocations preserves floor and torn idle writes never authorize changes", () => {
   const { root, opts, revocations } = signedFixture();
