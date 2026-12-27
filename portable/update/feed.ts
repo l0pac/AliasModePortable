@@ -12,7 +12,7 @@ import type { HostFs } from "./windows.ts";
 // Only the release authority can select a channel. No URLs from the manifest, environment or IPC.
 const BASE = "https://l0pac.github.io/AliasModePortable/updates/v1/";
 const MAX_PACKAGE = 2 * 1024 ** 3;
-type Transport = (url: string, init: RequestInit) => Promise<Response>;
+type Transport = (url: string, init: BunFetchRequestInit) => Promise<Response>;
 type Progress = (downloaded: number, total: number) => void;
 
 async function receive(get: Transport, url: string, file: string, limit: number,
