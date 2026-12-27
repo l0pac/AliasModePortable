@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { initialize } from "../portable/managed.ts";
+import { compileUpdater } from "../portable/update/compile.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const managed = process.argv.includes("--managed");
@@ -22,7 +23,7 @@ function checkCachedInputs() {
   }
 }
 
-async function assemble(destination: string, profile: "debug" | "release") {
+async function assemble(destination: string, profile: "debug" | "release", updateTrustFile?: string) {
   const out = resolve(destination);
   if (existsSync(out)) throw new Error("Choose an unused output path. Never overwrite an existing package.");
   const target = join(repo, "src-tauri", "target", profile);
@@ -61,6 +62,9 @@ async function assemble(destination: string, profile: "debug" | "release") {
     for (const name of ["aliasmode-cli.exe", "aliasmode-mcp.exe"]) {
       copy(join(target, "portable-console.exe"), join(stage, name));
     }
+    await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
+      trustFilePath: updateTrustFile,
+    });
   } else copy(join(repo, "portable", marker), join(stage, marker));
   renameSync(stage, out);
   console.log(out);
@@ -72,6 +76,11 @@ if (import.meta.main) {
   const index = process.argv.indexOf("--output-name");
   const name = index < 0 ? (managed ? "AliasModePortable-managed-" : "AliasModePortable-") + profile : process.argv[index + 1];
   if (!name || !/^[a-z0-9][a-z0-9_-]*$/i.test(name)) throw new Error("Use one new directory name under dist");
+  const trustIndex = process.argv.indexOf("--update-trust-file");
+  const updateTrustFile = trustIndex < 0 ? undefined : process.argv[trustIndex + 1];
+  if (trustIndex >= 0 && (!managed || !updateTrustFile || updateTrustFile.startsWith("--"))) {
+    throw new Error("--update-trust-file requires --managed and a public trust JSON file");
+  }
   const dist = join(repo, "dist");
   mkdirSync(dist, { recursive: true });
   plain(dist, true);
@@ -89,5 +98,5 @@ if (import.meta.main) {
     ...(profile === "debug" ? [] : ["--release"])],
   { cwd: repo, stdout: "inherit", stderr: "inherit" });
   if (await cargo.exited !== 0) throw new Error("Portable desktop build failed");
-  await assemble(out, profile);
+  await assemble(out, profile, updateTrustFile);
 }

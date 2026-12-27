@@ -1,0 +1,331 @@
+/**
+ * Windows x64 local/removable NTFS validation, physical path inspection,
+ * reparse-point & hardlink rejection, NTFS Alternate Data Stream (ADS) rejection,
+ * write-through atomic moves, and safe verified staging cleanup.
+ */
+import { dlopen } from "bun:ffi";
+import {
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  statfsSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { requireUpdate, UpdateRefusal } from "./contract.ts";
+
+export interface HostFs {
+  assertPlatform(): void;
+  executablePath(): string;
+  physicalPath(path: string, directory: boolean): string;
+  plain(path: string, directory: boolean): number;
+  exists(path: string): boolean;
+  readSmallFile(path: string, maxBytes: number): Buffer;
+  availableBytes(dir: string): number;
+  atomicWrite(path: string, bytes: Uint8Array | string): void;
+  publishDirectory(tempDir: string, finalDir: string): void;
+  removeStagingTree(root: string): void;
+}
+
+const wide = (value: string) => Buffer.from(value + "\0", "utf16le");
+
+function loadKernel32() {
+  requireUpdate(
+    process.platform === "win32" && process.arch === "x64",
+    "WINDOWS_X64_REQUIRED",
+    "AliasMode Portable updates require Windows 10 or 11 x64",
+  );
+  return dlopen("kernel32.dll", {
+    GetModuleFileNameW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
+    GetFileAttributesW: { args: ["ptr"], returns: "u32" },
+    GetDriveTypeW: { args: ["ptr"], returns: "u32" },
+    GetVolumeInformationW: { args: ["ptr", "ptr", "u32", "ptr", "ptr", "ptr", "ptr", "u32"], returns: "i32" },
+    MoveFileExW: { args: ["ptr", "ptr", "u32"], returns: "i32" },
+    FindFirstStreamW: { args: ["ptr", "i32", "ptr", "u32"], returns: "i64" },
+    FindNextStreamW: { args: ["i64", "ptr"], returns: "i32" },
+    FindClose: { args: ["i64"], returns: "i32" },
+  }).symbols;
+}
+
+let cachedKernel: ReturnType<typeof loadKernel32> | undefined;
+const win = () => (cachedKernel ??= loadKernel32());
+
+export function assertNoWindowsAdsSyntax(rawPath: string): void {
+  requireUpdate(typeof rawPath === "string" && rawPath.length > 0, "UNSAFE_PATH", "Empty host path");
+  const rest = /^[A-Za-z]:(?:[\\/]|$)/.test(rawPath) ? rawPath.slice(2) : rawPath;
+  requireUpdate(!rest.includes(":"), "ADS_DETECTED", "Alternate Data Stream syntax is forbidden");
+}
+
+function assertSupportedWindowsDrive(targetPath: string): string {
+  assertNoWindowsAdsSyntax(targetPath);
+  requireUpdate(
+    !targetPath.startsWith("\\\\") && !targetPath.startsWith("//"),
+    "LOCAL_OR_REMOVABLE_NTFS_REQUIRED",
+    "UNC, network, and device paths are forbidden",
+  );
+  const drive = parse(targetPath).root;
+  const fsName = Buffer.alloc(64);
+  const k32 = win();
+  requireUpdate(
+    /^[A-Za-z]:\\$/.test(drive) &&
+      (k32.GetDriveTypeW(wide(drive)) === 2 || k32.GetDriveTypeW(wide(drive)) === 3) &&
+      k32.GetVolumeInformationW(wide(drive), null, 0, null, null, null, fsName, 32) !== 0 &&
+      fsName.toString("utf16le").split("\0")[0] === "NTFS",
+    "LOCAL_OR_REMOVABLE_NTFS_REQUIRED",
+    "Local or removable NTFS volume required",
+  );
+  return drive;
+}
+
+function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): void {
+  const k32 = win();
+  const streamInfo = Buffer.alloc(1024);
+  const handle = k32.FindFirstStreamW(wide(targetPath), 0, streamInfo, 0);
+  if (directory) {
+    if (handle !== -1n) {
+      k32.FindClose(handle);
+      throw new UpdateRefusal("ADS_DETECTED", "Alternate Data Stream attached to directory");
+    }
+    return;
+  }
+  requireUpdate(handle !== -1n, "UNSAFE_PATH", "Cannot inspect NTFS file streams");
+  try {
+    const firstName = streamInfo.subarray(8).toString("utf16le").split("\0")[0];
+    const hasMore = k32.FindNextStreamW(handle, streamInfo) !== 0;
+    requireUpdate(firstName === "::$DATA" && !hasMore, "ADS_DETECTED", "Alternate Data Stream attached to file");
+  } finally {
+    k32.FindClose(handle);
+  }
+}
+
+function windowsPlain(targetPath: string, directory: boolean): number {
+  assertNoWindowsAdsSyntax(targetPath);
+  const attrs = win().GetFileAttributesW(wide(targetPath));
+  requireUpdate(attrs !== 0xffffffff && (attrs & 0x400) === 0, "UNSAFE_PATH", "Missing or reparse-redirected path");
+  const st = lstatSync(targetPath);
+  requireUpdate(
+    !st.isSymbolicLink() && (directory ? st.isDirectory() : st.isFile() && st.nlink === 1),
+    "UNSAFE_PATH",
+    "Expected plain unlinked file or directory",
+  );
+  assertNoNtfsAlternateStreams(targetPath, directory);
+  return st.size;
+}
+
+function windowsPhysicalPath(rawPath: string, directory: boolean): string {
+  requireUpdate(isAbsolute(rawPath), "UNSAFE_PATH", "Expected an absolute path");
+  assertSupportedWindowsDrive(rawPath);
+  const normalized = resolve(rawPath);
+  assertSupportedWindowsDrive(normalized);
+  assertNoWindowsAdsSyntax(normalized);
+
+  const ancestors: string[] = [];
+  for (let dir = dirname(normalized); dir !== dirname(dir); dir = dirname(dir)) {
+    ancestors.push(dir);
+  }
+  for (const dir of ancestors.reverse()) {
+    windowsPlain(dir, true);
+  }
+  windowsPlain(normalized, directory);
+  const physical = realpathSync.native(normalized);
+  assertSupportedWindowsDrive(physical);
+  requireUpdate(relative(normalized, physical) === "", "UNSAFE_PATH", "Redirected path rejected");
+  return physical;
+}
+
+function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir: boolean) => number): Array<[string, boolean]> {
+  const entries: Array<[string, boolean]> = [];
+  function visit(current: string, depth: number) {
+    requireUpdate(depth <= 64, "UNSAFE_PATH", "Staging directory nesting too deep");
+    plainCheck(current, true);
+    for (const item of readdirSync(current, { withFileTypes: true })) {
+      requireUpdate(
+        item.name.length >= 1 &&
+          item.name.length <= 128 &&
+          item.name !== "." &&
+          item.name !== ".." &&
+          !item.name.endsWith(".") &&
+          !item.name.endsWith(" ") &&
+          /^[A-Za-z0-9._@+-]+$/.test(item.name),
+        "UNSAFE_PATH",
+        `Unsafe entry during staging cleanup: ${item.name}`,
+      );
+      const child = join(current, item.name);
+      const st = lstatSync(child);
+      if (st.isDirectory()) {
+        visit(child, depth + 1);
+      } else {
+        plainCheck(child, false);
+        entries.push([child, false]);
+      }
+    }
+    entries.push([current, true]);
+  }
+  if (lstatSync(root, { throwIfNoEntry: false }) !== undefined) {
+    visit(root, 0);
+  }
+  return entries;
+}
+
+export const windowsHostFs: HostFs = {
+  assertPlatform() {
+    win();
+  },
+  executablePath() {
+    const k32 = win();
+    const buf = Buffer.alloc(32768 * 2);
+    const len = k32.GetModuleFileNameW(null, buf, buf.length / 2);
+    requireUpdate(len > 0 && len < buf.length / 2, "UNSAFE_PATH", "Cannot determine current executable path");
+    const rawImage = buf.toString("utf16le", 0, len * 2);
+    return windowsPhysicalPath(rawImage, false);
+  },
+  physicalPath: windowsPhysicalPath,
+  plain: windowsPlain,
+  exists(targetPath: string) {
+    assertNoWindowsAdsSyntax(targetPath);
+    return lstatSync(targetPath, { throwIfNoEntry: false }) !== undefined;
+  },
+  readSmallFile(targetPath: string, maxBytes: number) {
+    const physical = windowsPhysicalPath(targetPath, false);
+    const size = windowsPlain(physical, false);
+    requireUpdate(size <= maxBytes, "CANONICAL_JSON", "File exceeds maximum allowed metadata size");
+    return readFileSync(physical);
+  },
+  availableBytes(dir: string) {
+    const stats = statfsSync(dir);
+    return stats.bavail * stats.bsize;
+  },
+  atomicWrite(targetPath: string, bytes: Uint8Array | string) {
+    assertNoWindowsAdsSyntax(targetPath);
+    const parent = windowsPhysicalPath(dirname(targetPath), true);
+    const dest = join(parent, parse(targetPath).base);
+    if (lstatSync(dest, { throwIfNoEntry: false })) windowsPlain(dest, false);
+    const temp = dest + ".tmp";
+    if (lstatSync(temp, { throwIfNoEntry: false })) {
+      windowsPlain(temp, false);
+      unlinkSync(temp);
+    }
+    const fd = openSync(temp, "wx");
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING (8 | 1 = 9)
+    requireUpdate(win().MoveFileExW(wide(temp), wide(dest), 9) !== 0, "UNSAFE_PATH", "Atomic MoveFileExW failed");
+  },
+  publishDirectory(tempDir: string, finalDir: string) {
+    windowsPlain(tempDir, true);
+    requireUpdate(!this.exists(finalDir), "UNSAFE_PATH", "Target staging directory already exists");
+    // MOVEFILE_WRITE_THROUGH (8), never replace existing directory
+    requireUpdate(win().MoveFileExW(wide(tempDir), wide(finalDir), 8) !== 0, "UNSAFE_PATH", "Atomic directory publish failed");
+  },
+  removeStagingTree(root: string) {
+    for (const [entryPath, isDir] of collectVerifiedStagingEntries(root, windowsPlain)) {
+      if (isDir) rmdirSync(entryPath);
+      else unlinkSync(entryPath);
+    }
+  },
+};
+
+export function createPortableTestHostFs(): HostFs {
+  function plain(targetPath: string, directory: boolean): number {
+    assertNoWindowsAdsSyntax(targetPath);
+    const st = lstatSync(targetPath);
+    requireUpdate(
+      !st.isSymbolicLink() && (directory ? st.isDirectory() : st.isFile() && st.nlink === 1),
+      "UNSAFE_PATH",
+      "Expected plain unlinked file or directory",
+    );
+    requireUpdate(relative(targetPath, realpathSync.native(targetPath)) === "", "UNSAFE_PATH", "Redirected path rejected");
+    return st.size;
+  }
+  function physicalPath(rawPath: string, directory: boolean): string {
+    requireUpdate(isAbsolute(rawPath), "UNSAFE_PATH", "Expected an absolute path");
+    assertNoWindowsAdsSyntax(rawPath);
+    const resolved = resolve(rawPath);
+    const ancestors: string[] = [];
+    for (let dir = dirname(resolved); dir !== dirname(dir); dir = dirname(dir)) ancestors.push(dir);
+    for (const dir of ancestors.reverse()) {
+      const st = lstatSync(dir);
+      requireUpdate(!st.isSymbolicLink() && st.isDirectory(), "UNSAFE_PATH", "Redirected ancestor directory");
+    }
+    plain(resolved, directory);
+    return realpathSync.native(resolved);
+  }
+  return {
+    assertPlatform() {},
+    executablePath() {
+      return physicalPath(process.execPath, false);
+    },
+    physicalPath,
+    plain,
+    exists(targetPath: string) {
+      assertNoWindowsAdsSyntax(targetPath);
+      return lstatSync(targetPath, { throwIfNoEntry: false }) !== undefined;
+    },
+    readSmallFile(targetPath: string, maxBytes: number) {
+      const p = physicalPath(targetPath, false);
+      const size = plain(p, false);
+      requireUpdate(size <= maxBytes, "CANONICAL_JSON", "Oversized metadata file");
+      return readFileSync(p);
+    },
+    availableBytes(dir: string) {
+      const stats = statfsSync(dir);
+      return stats.bavail * stats.bsize;
+    },
+    atomicWrite(targetPath: string, bytes: Uint8Array | string) {
+      assertNoWindowsAdsSyntax(targetPath);
+      const parent = physicalPath(dirname(targetPath), true);
+      const dest = join(parent, parse(targetPath).base);
+      const temp = dest + ".tmp";
+      if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp);
+      const fd = openSync(temp, "wx");
+      try {
+        writeFileSync(fd, bytes);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temp, dest);
+    },
+    publishDirectory(tempDir: string, finalDir: string) {
+      plain(tempDir, true);
+      requireUpdate(lstatSync(finalDir, { throwIfNoEntry: false }) === undefined, "UNSAFE_PATH", "Target directory exists");
+      renameSync(tempDir, finalDir);
+    },
+    removeStagingTree(root: string) {
+      for (const [entryPath, isDir] of collectVerifiedStagingEntries(root, plain)) {
+        if (isDir) rmdirSync(entryPath);
+        else unlinkSync(entryPath);
+      }
+    },
+  };
+}
+
+export function isSubpathOf(parent: string, candidate: string): boolean {
+  const rel = relative(parent, candidate);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep));
+}
+
+export function createVerifiedSubdirectories(baseDir: string, relativeFilePath: string, host: HostFs): string {
+  const parts = relativeFilePath.split("/");
+  let current = baseDir;
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = join(current, parts[i]!);
+    if (!host.exists(current)) {
+      mkdirSync(current);
+    }
+    host.plain(current, true);
+  }
+  return join(current, parts[parts.length - 1]!);
+}
