@@ -1,12 +1,12 @@
 /** Runs in the signed candidate sidecar. No CLI, profile launch or network startup. */
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { Managed } from "./managed-contract.ts";
 import { plain } from "./layout.ts";
-import { checkDatabase, legacy } from "./import-source.ts";
+import { inspectDatabaseImage, legacy } from "./import-schema.ts";
 
 export function checkCandidate(candidate: Managed, version: string, migrate: boolean) {
   const { root, data } = candidate;
@@ -30,9 +30,9 @@ export function checkCandidate(candidate: Managed, version: string, migrate: boo
     // A read-only SQLite connection still creates WAL/SHM beside a sealed
     // database. Check detached images on both sides of the actual migration.
     if (!migrate || existsSync(pending) || ["-wal", "-shm", "-journal"].some(s => existsSync(profiles + s))) throw new Error();
-    checkDatabase(data, legacy);
+    inspectDatabaseImage(data, legacy, readFileSync(profiles));
     new ProfileStore(profiles).close();
-    checkDatabase(data, version);
+    inspectDatabaseImage(data, version, readFileSync(profiles));
     return;
   }
   if (migrate) {

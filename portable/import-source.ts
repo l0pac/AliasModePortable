@@ -1,10 +1,8 @@
-import { Database } from "bun:sqlite";
+import { inspectDatabaseImage } from "./import-schema.ts";
 import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
 import type { HostProcessSnapshot } from "../launcher.ts";
-import { isSafeProfileId } from "../profile-id.ts";
-import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import { assertClosed, ImportError } from "./import.ts";
 import { RESERVED_DEVICE_PATTERN, sha256Hex, UpdateRefusal } from "./update/contract.ts";
@@ -12,7 +10,7 @@ import { copyFile, inventory } from "./update/tree.ts";
 import { hashFileOnDisk } from "./update/verify.ts";
 import { isSubpathOf, openSource, windowsHostFs as fs } from "./update/windows.ts";
 
-export const legacy = "0.1.0-beta.80";
+export { legacy } from "./import-schema.ts";
 const current = ALIASMODE_VERSION;
 const key = "local-api-key.json";
 const database = "profiles.sqlite";
@@ -55,34 +53,13 @@ function sourcePath(root: string, from: string) {
   return source;
 }
 
-// No SQLite open on the original, even for preview. Opening a WAL-mode file
-// read-only can still create -shm. Only change the in-memory journal flags.
 export function checkDatabase(data: string, version: string) {
-  const old = version === legacy && current === "0.1.0-beta.81";
-  check(old || version === current, "Unsupported source version. Expected beta.80 or beta.81.");
   const config = parseAppConfig(JSON.parse(fs.readSmallFile(join(data, "config.json"), 1024 * 1024).toString()));
   check(config.mode === "local", "Only Local profiles are supported.");
   const file = join(data, database);
   const bytes = fs.plain(file, false);
   check(bytes >= 100 && bytes <= 512 * 1024 * 1024, "Invalid or oversized profile database.");
-  const image = readFileSync(file);
-  check(image[18] === image[19] && (image[18] === 1 || image[18] === 2), "Invalid SQLite format.");
-  image[18] = image[19] = 1;
-  const db = Database.deserialize(image, true);
-  try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY");
-    check(ProfileStore.matchesImportSchema(db, old), "Database schema does not match the declared version.");
-    check(JSON.stringify(db.query("PRAGMA integrity_check").values()) === '[["ok"]]', "Database integrity check failed.");
-    check(!db.query("SELECT 1 FROM launches LIMIT 1").get(), "Active browser records found.");
-    check(!db.query("SELECT 1 FROM agent_temporary_profiles LIMIT 1").get(), "Temporary browser profiles found.");
-    check(!db.query("SELECT 1 FROM extensions LIMIT 1").get(), "Registered extension paths are not portable.");
-    const ids = db.query<{ id: string }, []>("SELECT id FROM profiles ORDER BY id").all().map(row => row.id);
-    const known = new Set(ids);
-    check(ids.every(isSafeProfileId) && new Set(ids.map(id => id.toUpperCase())).size === ids.length &&
-      readdirSync(join(data, "profiles"), { withFileTypes: true }).every(d => d.isDirectory() && known.has(d.name)),
-    "Profile folders and database do not match.");
-    return ids;
-  } finally { db.close(); }
+  return inspectDatabaseImage(data, version, readFileSync(file));
 }
 
 type Entry = { path: string; size: number; hash: string | null; modified: number; ino: string };

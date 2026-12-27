@@ -1,0 +1,40 @@
+/** Shared with the migration sidecar. Keep updater and installer detection
+ * code out of the signed app payload. */
+import { Database } from "bun:sqlite";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { ProfileStore } from "../store.ts";
+import { isSafeProfileId } from "../profile-id.ts";
+import { ALIASMODE_VERSION as current } from "../version.ts";
+import { ImportError } from "./import.ts";
+
+export const legacy = "0.1.0-beta.80";
+
+function check(ok: unknown, reason: string): asserts ok {
+  if (!ok) throw new ImportError(reason);
+}
+
+// No SQLite open on the original, even for preview. Opening a WAL-mode file
+// read-only can still create -shm. Only change the in-memory journal flags.
+export function inspectDatabaseImage(data: string, version: string, image: Buffer) {
+  const old = version === legacy && current === "0.1.0-beta.81";
+  check(old || version === current, "Unsupported source version. Expected beta.80 or beta.81.");
+  check(image.length >= 100 && image.length <= 512 * 1024 * 1024, "Invalid or oversized profile database.");
+  check(image[18] === image[19] && (image[18] === 1 || image[18] === 2), "Invalid SQLite format.");
+  image[18] = image[19] = 1;
+  const db = Database.deserialize(image, true);
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY");
+    check(ProfileStore.matchesImportSchema(db, old), "Database schema does not match the declared version.");
+    check(JSON.stringify(db.query("PRAGMA integrity_check").values()) === '[["ok"]]', "Database integrity check failed.");
+    check(!db.query("SELECT 1 FROM launches LIMIT 1").get(), "Active browser records found.");
+    check(!db.query("SELECT 1 FROM agent_temporary_profiles LIMIT 1").get(), "Temporary browser profiles found.");
+    check(!db.query("SELECT 1 FROM extensions LIMIT 1").get(), "Registered extension paths are not portable.");
+    const ids = db.query<{ id: string }, []>("SELECT id FROM profiles ORDER BY id").all().map(row => row.id);
+    const known = new Set(ids);
+    check(ids.every(isSafeProfileId) && new Set(ids.map(id => id.toUpperCase())).size === ids.length &&
+      readdirSync(join(data, "profiles"), { withFileTypes: true }).every(d => d.isDirectory() && known.has(d.name)),
+    "Profile folders and database do not match.");
+    return ids;
+  } finally { db.close(); }
+}

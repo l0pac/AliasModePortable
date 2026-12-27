@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { sha256Hex } from "./update/contract.ts";
+import { assertNoInstallerMarkers, sha256Hex } from "./update/contract.ts";
 import { journal } from "./managed-contract.ts";
 import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
@@ -26,6 +26,7 @@ test("root CLI selects only the named beta.80, probes the copy and preserves bot
   for (const folder of [env.APPDATA, env.LOCALAPPDATA, env.TEMP]) mkdirSync(folder);
   cpSync(build, root, { recursive: true, errorOnExist: true });
   const clean = pointer();
+  assertNoInstallerMarkers(readFileSync(join(clean, "app", "aliasmode-sidecar.exe")), "managed sidecar");
   const oldApp = source(80);
   cpSync(join(oldApp, "app"), join(old, "app"), { recursive: true, errorOnExist: true });
   cpSync(join(oldApp, "aliasmode-portable.json"), join(old, "aliasmode-portable.json"));
