@@ -21,10 +21,33 @@ import {
 } from "./verify.ts";
 import { ProbeStillStopping, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
 
+const MAX_DOS_LAUNCH_PATH = 260;
+const MAX_SET_KEY_LENGTH = 32;
+const launchedAppPaths = [
+  "aliasmode-sidecar.exe",
+  "firefox/aliasmode.exe",
+  "playwright/node/node.exe",
+  "playwright/agent/managed-host.node",
+] as const;
+
+// CreateProcessW and several Windows loaders still receive ordinary DOS
+// paths. Bound only process and executable paths; data trees continue to use
+// the extended-path file APIs and may be deeper than MAX_PATH.
+export function checkProbePathBudget(root: string) {
+  const scratch = join(root, "update-work");
+  const worstSetApp = join(scratch, "sets", "a".repeat(MAX_SET_KEY_LENGTH), "app");
+  const launchPaths = [
+    scratch,
+    ...launchers.map(name => join(scratch, name)),
+    worstSetApp,
+    ...launchedAppPaths.map(name => join(worstSetApp, name)),
+  ];
+  requireUpdate(launchPaths.every(path => path.length < MAX_DOS_LAUNCH_PATH),
+    "UNSAFE_PATH", "Probe executable path exceeds MAX_PATH");
+}
+
 function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | null, undo: Undo | null) {
-  // CreateProcessW requires a DOS working directory below MAX_PATH. Files
-  // inside it (including deeply nested browser data) use extended paths.
-  requireUpdate(join(root, "update-work").length < 260, "UNSAFE_PATH", "Probe working directory exceeds MAX_PATH");
+  checkProbePathBudget(root);
   // Budget full old pair, migrated copy, independent activated copy,
   // isolated launchers, allocation overhead, migration scratch and reserve.
   const old = treeCost(pair);

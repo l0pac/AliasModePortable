@@ -38,6 +38,7 @@ import {
 import { managedBuildTrust } from "./compile.ts";
 import { inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor, advanceRevocationFloor, materializeVerifiedApp, verifyRevocationBundle, verifyUpdatePackage } from "./verify.ts";
 import { createPortableTestHostFs, type HostFs } from "./windows.ts";
+import { checkProbePathBudget } from "./transaction.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -153,6 +154,11 @@ describe("SemVer and monotonic forkBuild comparisons", () => {
 });
 
 describe("path hygiene, Windows case collisions, reserved names, ADS, and installer rejection", () => {
+  test("guards executable paths that outgrow the working directory path", () => {
+    expect(() => checkProbePathBudget("C:\\" + "r".repeat(150))).not.toThrow();
+    expectCode(() => checkProbePathBudget("C:\\" + "r".repeat(230)), "UNSAFE_PATH");
+  });
+
   test("rejects traversal, backslashes, extra paths, reserved Windows names, ADS syntax, and installers", () => {
     expectCode(() => validateRelativeAppPath("../aliasmode.exe"), "UNSAFE_PATH");
     expectCode(() => validateRelativeAppPath("firefox/../../AliasModePortable.exe"), "UNSAFE_PATH");

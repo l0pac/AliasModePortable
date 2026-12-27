@@ -183,7 +183,14 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
     next: rolled.active, previous: { active: applied.active, key: old, digest },
     floor: floorHash(root), source: archiveDigest, destination: digest });
   expect(update(["status"]).phase).toBe("committed");
+  const scratch = join(root, "update-work");
+  const readonlyDir = join(scratch, "readonly-directory");
+  mkdirSync(readonlyDir, { recursive: true });
+  writeFileSync(join(readonlyDir, "synthetic.txt"), "dispose");
+  setAttributes(readonlyDir, attributes(readonlyDir) | 1);
+  setAttributes(scratch, attributes(scratch) | 1);
   run("aliasmode-mcp.exe", ["version"]);
+  expect(existsSync(scratch)).toBe(false);
   expect(update(["recover"]).result).toBe("idle");
   expect(readFileSync(join(root, rolled.archive, "data", "after.txt"), "utf8")).toBe("new work");
   expect(update(["rollback", "--confirm"], 1).code).toBe("NO_UNDO");
@@ -209,7 +216,17 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   expect(existsSync(join(root, block))).toBe(false);
   expect(existsSync(join(root, "undo-" + active()))).toBe(false);
   expect(readdirSync(env.APPDATA)).toEqual([]);
-  expect(readdirSync(env.LOCALAPPDATA)).toEqual([]);
+  const localEntries = readdirSync(env.LOCALAPPDATA);
+  // Windows may create an empty VSApplicationInsights marker while launching
+  // the hidden GUI probe. It must remain empty and contain no profile data.
+  expect(localEntries.filter(name => name !== "Microsoft")).toEqual([]);
+  if (localEntries.includes("Microsoft")) {
+    const telemetry = join(env.LOCALAPPDATA, "Microsoft", "VSApplicationInsights");
+    expect(readdirSync(join(env.LOCALAPPDATA, "Microsoft"))).toEqual(["VSApplicationInsights"]);
+    const leaf = readdirSync(telemetry);
+    expect(leaf).toHaveLength(1);
+    expect(readdirSync(join(telemetry, leaf[0]!))).toEqual([]);
+  }
   discard(dir);
   discard(join(repo, "dist", name));
 }, 1800_000);

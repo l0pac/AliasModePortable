@@ -130,6 +130,31 @@ test("read-only NTFS copies, deep Cyrillic names and busy disposable files", () 
   expect(fs.exists(join(root, block))).toBe(false);
 });
 
+test("CopyFileW attribute normalization preserves normal, hidden and source attributes", () => {
+  const { p } = fixture("copy");
+  const source = p.scratch;
+  const target = join(p.backup, "attribute-copy");
+  const cases = [
+    ["normal.bin", 0x80],
+    ["hidden-no-archive.bin", 0x02],
+    ["system-hidden-no-archive.bin", 0x06],
+    ["readonly-hidden-no-archive.bin", 0x03],
+  ] as const;
+  for (const [name, flags] of cases) {
+    const from = join(source, name);
+    writeFileSync(from, "synthetic attributes");
+    setAttributes(from, flags);
+  }
+  copyTree(source, target);
+  for (const [name, flags] of cases) {
+    const from = join(source, name);
+    const to = join(target, name);
+    expect(attributes(from)).toBe(flags);
+    expect(attributes(to)).toBe(flags);
+    unlinkSync(to);
+  }
+});
+
 test("junction, hardlink and ADS in partial scratch never authorize cleanup", () => {
   const { root, p, read, run } = fixture("switch");
   const file = join(p.scratch, "unsafe");

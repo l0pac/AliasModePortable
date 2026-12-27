@@ -61,12 +61,15 @@ export function copyFile(source: string, dest: string) {
   const attrs = attributes(source);
   copyExclusive(source, dest);
   fs.plain(dest, false);
-  if (attrs & 1) setAttributes(dest, attrs & ~1);
+  // CopyFileW can assign ARCHIVE to a new file even when the source has
+  // NORMAL or has ARCHIVE cleared. Normalize all mutable attributes on the
+  // destination before opening it for the durable flush. Never touch source.
+  setAttributes(dest, attrs & ~1);
   try {
     const fd = openSync(dest, "r+");
     try { fsyncSync(fd); } finally { closeSync(fd); }
   } finally {
-    if (attrs & 1) setAttributes(dest, attrs);
+    setAttributes(dest, attrs);
   }
   requireUpdate(attributes(dest) === attrs, "FILE_HASH_MISMATCH", "Copy attributes changed");
 }
@@ -85,7 +88,12 @@ export function copyTree(source: string, target: string) {
 export function discard(root: string) {
   if (!fs.exists(root)) return;
   for (const { path, dir } of inventory(root, true).reverse()) {
-    if (dir) rmdirSync(join(root, path));
+    if (dir) {
+      const directory = join(root, path);
+      const attrs = attributes(directory);
+      if (attrs & 1) setAttributes(directory, attrs & ~1);
+      rmdirSync(directory);
+    }
     else {
       const file = join(root, path);
       const attrs = attributes(file);
