@@ -199,24 +199,25 @@ test("incomplete undo or a changed previous set cannot authorize deletion", () =
   expect(fs.exists(p.candidate)).toBe(true);
 });
 
-test("bounded timeout uses only a disposable child which exits on its own", () => {
+test("probe job stops its entire tree before returning, including a child holding files", () => {
   const { root } = fixture("drain");
-  const exe = join(root, "sleep.exe");
-  copyFileSync(process.execPath, exe);
-  // A local script with no imports and a bounded lifetime.
-  writeFileSync(join(root, "sleep.js"), "Bun.sleepSync(300)");
-  expect(() => runProbe(root, "sleep.exe", ["sleep.js"], 0, 1)).toThrow("timed out");
-  const until = performance.now() + 15000;
-  for (;;) {
-    Bun.sleepSync(100);
-    try {
-      inventory(root, true);
-      break;
-    } catch (error) {
-      if (performance.now() > until) throw error;
-    }
-  }
-}, 20000);
+  copyFileSync(process.execPath, join(root, "sleep.exe"));
+  writeFileSync(join(root, "child.js"), `
+    const fd = require("node:fs").openSync("held", "w");
+    require("node:fs").writeFileSync("ready", String(process.pid));
+    Bun.sleepSync(30000);
+  `);
+  writeFileSync(join(root, "sleep.js"), `
+    const child = Bun.spawn([process.execPath, "child.js"], {stdout:"ignore",stderr:"ignore"});
+    while (!require("node:fs").existsSync("ready")) Bun.sleepSync(10);
+    Bun.sleepSync(30000);
+  `);
+  expect(() => runProbe(root, "sleep.exe", ["sleep.js"], 0, 2000)).toThrow("timed out");
+  expect(fs.exists(join(root, "ready"))).toBe(true);
+  inventory(root, true);
+  expect(() => runProbe(root, "sleep.exe", ["child.js"], 0, 50)).toThrow("timed out");
+  inventory(root, true);
+}, 15000);
 
 // Faults are injected from the test process at the real filesystem boundary.
 // No mock switches in the compiled updater. Synthetic PE files never execute.
@@ -271,6 +272,22 @@ test("low disk stops before block and a second valid signed list cannot replace 
   expect(fs.exists(join(root, block))).toBe(false);
 });
 
+test("probe refusal survives interruption during recovery and rejects arbitrary reasons", () => {
+  const { root, read, run, tx } = fixture("switch");
+  expect(() => decode(Buffer.from(encode({ ...tx, reason: "secret" as never })))).toThrow();
+  record(root, { ...tx, reason: "CANDIDATE_TIMEOUT" });
+  const write = fs.atomicWrite;
+  try {
+    fs.atomicWrite = (file, bytes) => {
+      write(file, bytes);
+      if (file === join(root, block)) throw Error("interrupted");
+    };
+    expect(run).toThrow("interrupted");
+  } finally { fs.atomicWrite = write; }
+  expect(run()).toBe("restored");
+  expect(JSON.parse(read("update-result.json")).reason).toBe("CANDIDATE_TIMEOUT");
+});
+
 test("injected failure after copying cleans data and only records a sanitized code", () => {
   const { root, opts, client } = signedFixture();
   const write = fs.atomicWrite;
@@ -278,7 +295,7 @@ test("injected failure after copying cleans data and only records a sanitized co
   try {
     fs.atomicWrite = (file, bytes) => {
       write(file, bytes);
-      if (file === join(root, block) && decode(Buffer.from(bytes)).phase === "prepare") throw Error("synthetic-secret");
+      if (file === join(root, block) && decode(Buffer.from(bytes)).phase === "prepare" && !decode(Buffer.from(bytes)).reason) throw Error("synthetic-secret");
     };
     expect(() => apply(opts)).toThrow("synthetic-secret");
   } finally { fs.atomicWrite = write; }

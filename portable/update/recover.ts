@@ -129,7 +129,7 @@ export function preflight(root: string, tx: Operation) {
 
 /** Must own gate, session and access. Decisions always come from durable
  * bytes, even after an exception while writing the success point. */
-export function reconcile(root: string, reason = "INTERRUPTED") {
+export function reconcile(root: string) {
   const tx = readOperation(root);
   valid(tx.phase !== "drain");
   const { current, idle, undo } = preflight(root, tx);
@@ -168,7 +168,7 @@ export function reconcile(root: string, reason = "INTERRUPTED") {
   // One bounded diagnostic, never include a path, exception text or command line.
   fs.atomicWrite(join(root, resultFile), JSON.stringify({
     schema: 1, kind: tx.kind, result: committed ? "committed" : "restored",
-    reason: committed ? null : reason,
+    reason: committed ? null : tx.reason ?? "INTERRUPTED",
   }));
   unlinkSync(join(root, block));
   return committed ? "committed" : "restored";

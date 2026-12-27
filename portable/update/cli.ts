@@ -1,6 +1,6 @@
 /** Root-only offline update helper. Trust is fixed at build time. */
 import { basename, dirname, join, resolve } from "node:path";
-import { requireUpdate, UpdateRefusal } from "./contract.ts";
+import { failureCode, requireUpdate, UpdateRefusal } from "./contract.ts";
 import { block, idleUndo, pendingStatus, recover } from "./recover.ts";
 import { apply, rollback } from "./transaction.ts";
 import { embeddedTrust } from "./trust.ts";
@@ -211,7 +211,7 @@ if (import.meta.main) {
     runUpdaterCli();
     process.exit(0);
   } catch (error) {
-    const code = error instanceof UpdateRefusal ? error.code : "PACKAGE_CORRUPT";
+    const code = failureCode(error);
     const message = "Portable update refused";
     console.error(JSON.stringify({ ok: false, code, message }));
     process.exit(1);

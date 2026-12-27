@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { marker } from "../layout.ts";
 import { journal, pointer } from "../managed-contract.ts";
 import {
-  FORK_RELEASE_FILE, matchesRevokedRelease, parseForkReleaseIdentity, parsePersistedRevocationState,
+  failureCode, FORK_RELEASE_FILE, matchesRevokedRelease, parseForkReleaseIdentity, parsePersistedRevocationState,
   parseRevocationList, requireUpdate, REVOCATION_STATE_FILE, MAX_STATE_BYTES, UpdateRefusal,
 } from "./contract.ts";
 import { valid, type Operation, type Undo } from "./operation.ts";
@@ -18,7 +18,7 @@ import {
   verifyUpdatePackageAndAdvanceRevocationFloor, verifyUpdatePackageUnderGate,
   type InstalledManagedState, type VerifiedUpdateReport, type VerifyUpdateOptions,
 } from "./verify.ts";
-import { runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
+import { ProbeStillStopping, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
 
 function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | null, undo: Undo | null) {
   // Budget full old pair, migrated copy, independent activated copy,
@@ -125,8 +125,14 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
         tx.phase = "committed";
         record(root, tx); // Sole success point. Cleanup is resumable from here.
       } catch (error) {
-        if (readOperation(root).phase !== "drain") {
-          reconcile(root, error instanceof UpdateRefusal ? error.code : "IO_FAILURE");
+        const durable = readOperation(root);
+        if (durable.phase !== "drain") {
+          // Persist the original refusal before even probing for cleanup.
+          // A retry must retain it through switch -> abort -> restored.
+          if (durable.phase !== "committed" && !durable.reason) {
+            record(root, { ...durable, reason: failureCode(error) });
+          }
+          if (!(error instanceof ProbeStillStopping)) reconcile(root);
         }
         throw error;
       }

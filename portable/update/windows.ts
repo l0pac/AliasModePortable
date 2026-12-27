@@ -3,7 +3,7 @@
  * reparse-point & hardlink rejection, NTFS Alternate Data Stream (ADS) rejection,
  * write-through atomic moves, and safe verified staging cleanup.
  */
-import { dlopen } from "bun:ffi";
+import { dlopen, ptr } from "bun:ffi";
 import {
   closeSync,
   fsyncSync,
@@ -57,6 +57,13 @@ function loadKernel32() {
     GetLastError: { args: [], returns: "u32" },
     CopyFileW: { args: ["ptr", "ptr", "i32"], returns: "i32" },
     SetFileAttributesW: { args: ["ptr", "u32"], returns: "i32" },
+    CreateJobObjectW: { args: ["ptr", "ptr"], returns: "i64" },
+    SetInformationJobObject: { args: ["i64", "i32", "ptr", "u32"], returns: "i32" },
+    QueryInformationJobObject: { args: ["i64", "i32", "ptr", "u32", "ptr"], returns: "i32" },
+    TerminateJobObject: { args: ["i64", "u32"], returns: "i32" },
+    InitializeProcThreadAttributeList: { args: ["ptr", "u32", "u32", "ptr"], returns: "i32" },
+    UpdateProcThreadAttribute: { args: ["ptr", "u32", "u64", "ptr", "u64", "ptr", "ptr"], returns: "i32" },
+    DeleteProcThreadAttributeList: { args: ["ptr"], returns: "void" },
     CreateProcessW: { args: ["ptr", "ptr", "ptr", "ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
     WaitForSingleObject: { args: ["i64", "u32"], returns: "u32" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -248,7 +255,9 @@ export function withStoppedRoot<T>(root: string, action: () => T): T {
 
 // Start only an absolute, checked launcher. Keep the kernel process handle,
 // not a PID lookup. No inherited stdio, descriptors, runtime overrides or
-// network settings. On timeout leave cleanup to a subsequent quiescent retry.
+// network settings. PROC_THREAD_ATTRIBUTE_JOB_LIST attaches the new process
+// atomically, before its first instruction. No suspended orphan on updater death.
+export class ProbeStillStopping extends UpdateRefusal {}
 export function runProbe(root: string, name: string, args: string[], expected: number, timeout = 60_000) {
   const exe = windowsPhysicalPath(join(root, name), false);
   const vars = {
@@ -257,22 +266,58 @@ export function runProbe(root: string, name: string, args: string[], expected: n
     TEMP: join(root, "temp"), TMP: join(root, "temp"), USERPROFILE: root, WINDIR: process.env.SystemRoot!,
   };
   const env = wide(Object.entries(vars).map(([k, v]) => k + "=" + v).join("\0") + "\0");
-  const startup = Buffer.alloc(104);
-  startup.writeUInt32LE(104);
-  const info = Buffer.alloc(24);
   const k = win();
-  const cmd = wide([exe, ...args].map(a => '"' + a + '"').join(" "));
-  requireUpdate(k.CreateProcessW(wide(exe), cmd, null, null, 0, 0x08000400, env, wide(root), startup, info),
-    "CANDIDATE_FAILED", "Cannot start candidate");
-  const handle = info.readBigInt64LE(0);
-  k.CloseHandle(info.readBigInt64LE(8));
+  const job = k.CreateJobObjectW(null, null);
+  requireUpdate(job, "CANDIDATE_FAILED", "Cannot create candidate job");
+  const limits = Buffer.alloc(144); // x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+  limits.writeUInt32LE(0x2000, 16); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+  const size = Buffer.alloc(8);
+  const jobList = Buffer.alloc(8);
+  jobList.writeBigInt64LE(job);
+  const info = Buffer.alloc(24);
+  const startup = Buffer.alloc(112); // x64 STARTUPINFOEXW
+  startup.writeUInt32LE(startup.length);
+  const accounting = Buffer.alloc(48);
+  function empty() {
+    return k.QueryInformationJobObject(job, 1, accounting, accounting.length, null) &&
+      accounting.readUInt32LE(40) === 0;
+  }
+  let attrs: Buffer | undefined;
   try {
-    const result = k.WaitForSingleObject(handle, timeout);
-    requireUpdate(result !== 258, "CANDIDATE_TIMEOUT", "Candidate timed out");
-    const code = Buffer.alloc(4);
-    requireUpdate(result === 0 && k.GetExitCodeProcess(handle, code) && code.readUInt32LE() === expected,
-      "CANDIDATE_FAILED", "Candidate probe failed");
-  } finally { k.CloseHandle(handle); }
+    requireUpdate(k.SetInformationJobObject(job, 9, limits, limits.length), "CANDIDATE_FAILED", "Cannot limit job");
+    k.InitializeProcThreadAttributeList(null, 1, 0, size);
+    const list = Buffer.alloc(Number(size.readBigUInt64LE()));
+    requireUpdate(k.InitializeProcThreadAttributeList(list, 1, 0, size), "CANDIDATE_FAILED", "Cannot initialize job list");
+    attrs = list;
+    requireUpdate(k.UpdateProcThreadAttribute(list, 0, 0x2000dn, jobList, 8n, null, null),
+      "CANDIDATE_FAILED", "Cannot attach job");
+    startup.writeBigUInt64LE(BigInt(ptr(list)), 104);
+    const cmd = wide([exe, ...args].map(a => '"' + a + '"').join(" "));
+    requireUpdate(k.CreateProcessW(fileName(exe), cmd, null, null, 0, 0x08080400, env, wide(root), startup, info),
+      "CANDIDATE_FAILED", "Cannot start candidate");
+    const handle = info.readBigInt64LE(0);
+    k.CloseHandle(info.readBigInt64LE(8));
+    try {
+      const deadline = performance.now() + timeout;
+      const result = k.WaitForSingleObject(handle, timeout);
+      const code = Buffer.alloc(4);
+      if (result === 0 && k.GetExitCodeProcess(handle, code) && code.readUInt32LE() === expected) {
+        while (!empty() && performance.now() < deadline) Bun.sleepSync(10);
+        if (empty()) return;
+      }
+      const timedOut = result === 258 || performance.now() >= deadline;
+      const reason = timedOut ? "CANDIDATE_TIMEOUT" : "CANDIDATE_FAILED";
+      k.TerminateJobObject(job, 1);
+      const stopBy = performance.now() + 5000;
+      const stopped = k.WaitForSingleObject(handle, 5000) === 0;
+      while (!empty() && performance.now() < stopBy) Bun.sleepSync(10);
+      if (!stopped || !empty()) throw new ProbeStillStopping(reason, "Candidate job still stopping");
+      throw new UpdateRefusal(reason, timedOut ? "Candidate timed out" : "Candidate probe failed");
+    } finally { k.CloseHandle(handle); }
+  } finally {
+    if (attrs) k.DeleteProcThreadAttributeList(attrs);
+    k.CloseHandle(job);
+  }
 }
 
 export const windowsHostFs: HostFs = {

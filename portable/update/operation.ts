@@ -1,4 +1,4 @@
-import { isSha256Hex, requireUpdate, sha256Hex } from "./contract.ts";
+import { updateErrorCodes, type UpdateErrorCode, isSha256Hex, requireUpdate, sha256Hex } from "./contract.ts";
 
 export interface Undo {
   active: string;
@@ -17,6 +17,7 @@ export interface Operation {
   floor: string;
   source: string | null;
   destination: string | null;
+  reason?: UpdateErrorCode | "IO_FAILURE";
 }
 
 export function valid(ok: unknown): asserts ok {
@@ -51,7 +52,7 @@ export function decodeUndo(bytes: Buffer) {
 }
 
 export function decode(bytes: Buffer): Operation {
-  const { schema, kind, phase, old, next, previous, floor, source, destination } = unpack(bytes);
+  const { schema, kind, phase, old, next, previous, floor, source, destination, reason } = unpack(bytes);
   valid(schema === 1 && (kind === "apply" || kind === "rollback"));
   valid(key(old) && key(next) && old !== next && isSha256Hex(floor));
   valid(["drain", "copy", "prepare", "switch", "committed", "abort"].includes(phase));
@@ -61,7 +62,9 @@ export function decode(bytes: Buffer): Operation {
   valid(phase === "drain" ? source === null : isSha256Hex(source));
   valid(phase === "switch" || phase === "committed" ? isSha256Hex(destination) : destination === null);
   if (kind === "rollback" && destination !== null) valid(destination === undo?.digest);
-  const record = { schema, kind, phase, old, next, previous: undo, floor, source, destination };
+  valid(reason === undefined || (phase !== "committed" && phase !== "drain" &&
+    (reason === "IO_FAILURE" || updateErrorCodes.includes(reason))));
+  const record = { schema, kind, phase, old, next, previous: undo, floor, source, destination, reason };
   valid(bytes.equals(Buffer.from(encode(record))));
   return record;
 }

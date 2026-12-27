@@ -37,47 +37,49 @@ export const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex"
 
 export type PackageCompression = "raw" | "deflate-1m-v1";
 
-export type UpdateErrorCode =
-  | "UNTRUSTED_BUILD"
-  | "WINDOWS_X64_REQUIRED"
-  | "LOCAL_OR_REMOVABLE_NTFS_REQUIRED"
-  | "UNSAFE_PATH"
-  | "ADS_DETECTED"
-  | "INVALID_INSTALLED_ROOT"
-  | "PROTOCOL_MISMATCH"
-  | "CANONICAL_JSON"
-  | "SIGNATURE_INVALID"
-  | "KEY_UNTRUSTED"
-  | "KEY_REVOKED"
-  | "REVOCATION_STALE"
-  | "REVOCATION_ROLLBACK"
-  | "CHANNEL_MISMATCH"
-  | "REPOSITORY_MISMATCH"
-  | "PUBLISHER_MISMATCH"
-  | "PRODUCT_MISMATCH"
-  | "PLATFORM_MISMATCH"
-  | "VERSION_INVALID"
-  | "VERSION_DOWNGRADE"
-  | "BUILD_NOT_MONOTONIC"
-  | "RELEASE_REVOKED"
-  | "INSTALLER_REJECTED"
-  | "FORBIDDEN_APP_PATH"
-  | "MISSING_REQUIRED_APP_FILE"
-  | "DUPLICATE_WINDOWS_PATH"
-  | "RESERVED_WINDOWS_NAME"
-  | "PACKAGE_CORRUPT"
-  | "PACKAGE_HASH_MISMATCH"
-  | "FILE_HASH_MISMATCH"
-  | "PE_INVALID"
-  | "INSUFFICIENT_SPACE"
-  | "SOURCE_NOT_CLEAN"
-  | "PINNED_HASH_MISMATCH"
-  | "FILE_BUSY"
-  | "INVALID_TRANSACTION"
-  | "CANDIDATE_FAILED"
-  | "CANDIDATE_TIMEOUT"
-  | "NO_UNDO"
-  | "INVALID_ARGUMENTS";
+export const updateErrorCodes = [
+  "UNTRUSTED_BUILD",
+  "WINDOWS_X64_REQUIRED",
+  "LOCAL_OR_REMOVABLE_NTFS_REQUIRED",
+  "UNSAFE_PATH",
+  "ADS_DETECTED",
+  "INVALID_INSTALLED_ROOT",
+  "PROTOCOL_MISMATCH",
+  "CANONICAL_JSON",
+  "SIGNATURE_INVALID",
+  "KEY_UNTRUSTED",
+  "KEY_REVOKED",
+  "REVOCATION_STALE",
+  "REVOCATION_ROLLBACK",
+  "CHANNEL_MISMATCH",
+  "REPOSITORY_MISMATCH",
+  "PUBLISHER_MISMATCH",
+  "PRODUCT_MISMATCH",
+  "PLATFORM_MISMATCH",
+  "VERSION_INVALID",
+  "VERSION_DOWNGRADE",
+  "BUILD_NOT_MONOTONIC",
+  "RELEASE_REVOKED",
+  "INSTALLER_REJECTED",
+  "FORBIDDEN_APP_PATH",
+  "MISSING_REQUIRED_APP_FILE",
+  "DUPLICATE_WINDOWS_PATH",
+  "RESERVED_WINDOWS_NAME",
+  "PACKAGE_CORRUPT",
+  "PACKAGE_HASH_MISMATCH",
+  "FILE_HASH_MISMATCH",
+  "PE_INVALID",
+  "INSUFFICIENT_SPACE",
+  "SOURCE_NOT_CLEAN",
+  "PINNED_HASH_MISMATCH",
+  "FILE_BUSY",
+  "INVALID_TRANSACTION",
+  "CANDIDATE_FAILED",
+  "CANDIDATE_TIMEOUT",
+  "NO_UNDO",
+  "INVALID_ARGUMENTS",
+] as const;
+export type UpdateErrorCode = typeof updateErrorCodes[number];
 
 export class UpdateRefusal extends Error {
   readonly code: UpdateErrorCode;
@@ -86,6 +88,14 @@ export class UpdateRefusal extends Error {
     this.name = "UpdateRefusal";
     this.code = code;
   }
+}
+
+export function failureCode(error: unknown): UpdateErrorCode | "IO_FAILURE" {
+  if (error instanceof UpdateRefusal && updateErrorCodes.includes(error.code)) return error.code;
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === "ENOSPC" || code === "EDQUOT") return "INSUFFICIENT_SPACE";
+  if (code === "EBUSY") return "FILE_BUSY";
+  return "IO_FAILURE";
 }
 
 export function requireUpdate(condition: unknown, code: UpdateErrorCode, message: string): asserts condition {
