@@ -21,9 +21,21 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   mkdirSync(target, { recursive: true });
   const dir = mkdtempSync(join(target, "apply-"));
   const root = join(dir, "Копия");
-  const env = { ...process.env, APPDATA: join(dir, "roaming"), LOCALAPPDATA: join(dir, "local"),
-    TEMP: join(dir, "temp"), TMP: join(dir, "temp"), TMPDIR: join(dir, "temp") };
-  for (const path of [env.APPDATA, env.LOCALAPPDATA, env.TEMP]) mkdirSync(path);
+  const env = { ...process.env, APPDATA: join(dir, "process-roaming"), LOCALAPPDATA: join(dir, "process-local"),
+    TEMP: join(dir, "process-temp"), TMP: join(dir, "process-tmp"), TMPDIR: join(dir, "process-tmpdir") };
+  const buildEnv: NodeJS.ProcessEnv = { ...process.env, APPDATA: join(dir, "build-roaming"),
+    LOCALAPPDATA: join(dir, "build-local"), TEMP: join(dir, "build-temp"),
+    TMP: join(dir, "build-tmp"), TMPDIR: join(dir, "build-tmpdir") };
+  for (const path of [env.APPDATA, env.LOCALAPPDATA, env.TEMP, env.TMP, env.TMPDIR,
+    buildEnv.APPDATA, buildEnv.LOCALAPPDATA, buildEnv.TEMP, buildEnv.TMP, buildEnv.TMPDIR]) mkdirSync(path!);
+  function expectProcessDirsEmpty(phase: string) {
+    for (const [name, path] of [["APPDATA", env.APPDATA], ["LOCALAPPDATA", env.LOCALAPPDATA]] as const) {
+      const entries = readdirSync(path);
+      console.log("Process environment phase", phase, name, JSON.stringify(entries));
+      expect(entries).toEqual([]);
+    }
+  }
+  expectProcessDirsEmpty("before-build");
   const channel = "stable";
   const { privateKey } = generateKeyPairSync("ed25519");
   const { keyId, spkiBase64 } = deriveEd25519KeyIdentity(privateKey);
@@ -34,17 +46,20 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   }));
   const name = "tx-" + randomUUID().slice(0, 8);
   console.log("Building", name, dir);
-  const buildEnv: NodeJS.ProcessEnv = { ...env };
   delete buildEnv.ALIASMODE_FORK_CHANNEL;
   delete buildEnv.ALIASMODE_MIN_REVOCATION_SEQUENCE;
   delete buildEnv.ALIASMODE_FORK_BUILD;
   const built = Bun.spawnSync([process.execPath, "scripts/build-portable.ts", "--managed", "--debug", "--offline",
     "--output-name", name, "--update-trust-file", trust], { cwd: repo, env: buildEnv, stdout: "inherit", stderr: "inherit" });
+  expectProcessDirsEmpty("after-build");
   expect(built.exitCode).toBe(0);
   cpSync(join(repo, "dist", name), root, { recursive: true, errorOnExist: true });
   function run(exe: string, args: string[], expected = 0) {
+    const phase = `${exe} ${args[0] ?? ""}`;
+    expectProcessDirsEmpty(`before-${phase}`);
     const proc = Bun.spawnSync([join(root, exe), ...args], { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     console.log(exe, args[0], proc.pid, proc.exitCode, proc.stderr.toString().slice(0, 140));
+    expectProcessDirsEmpty(`after-${phase}`);
     expect(proc.exitCode).toBe(expected);
     return (expected ? proc.stderr : proc.stdout).toString();
   }
@@ -215,18 +230,7 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   expect(run("aliasmode-cli.exe", ["list"])).toContain("synthetic");
   expect(existsSync(join(root, block))).toBe(false);
   expect(existsSync(join(root, "undo-" + active()))).toBe(false);
-  expect(readdirSync(env.APPDATA)).toEqual([]);
-  const localEntries = readdirSync(env.LOCALAPPDATA);
-  // Windows may create an empty VSApplicationInsights marker while launching
-  // the hidden GUI probe. It must remain empty and contain no profile data.
-  expect(localEntries.filter(name => name !== "Microsoft")).toEqual([]);
-  if (localEntries.includes("Microsoft")) {
-    const telemetry = join(env.LOCALAPPDATA, "Microsoft", "VSApplicationInsights");
-    expect(readdirSync(join(env.LOCALAPPDATA, "Microsoft"))).toEqual(["VSApplicationInsights"]);
-    const leaf = readdirSync(telemetry);
-    expect(leaf).toHaveLength(1);
-    expect(readdirSync(join(telemetry, leaf[0]!))).toEqual([]);
-  }
+  expectProcessDirsEmpty("after-all-launches");
   discard(dir);
   discard(join(repo, "dist", name));
 }, 1800_000);
