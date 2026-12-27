@@ -315,6 +315,11 @@ test("missing, substituted or corrupt origins cannot downgrade to bootstrap, sta
   undo.digest = treeHash(dir);
   advanceRevocationFloor({ ...opts, ...revocations(2, { revokedReleases: [{ ...reason, packageSha256: "e".repeat(64) }] }) });
   expect(check).toThrow(expect.objectContaining({ code: "RELEASE_REVOKED" }));
+  advanceRevocationFloor({ ...opts, ...revocations(3, {
+    revokedReleases: [{ ...reason, packageSha256: "e".repeat(64) }],
+    revokedKeys: [{ ...reason, keyId: "c".repeat(64) }],
+  }) });
+  expect(check).toThrow(expect.objectContaining({ code: "KEY_REVOKED" }));
 });
 
 test("ENOSPC saving revocations preserves floor and torn idle writes never authorize changes", () => {
@@ -404,6 +409,44 @@ test("injected failure after copying cleans data and only records a sanitized co
   expect(fs.exists(join(root, "undo-" + client.activeKey))).toBe(false);
   expect(recover(root, opts.trust)).toBe("idle");
 });
+
+test("rollback cannot commit after a failed private probe and preserves the refusal across failed cleanup", () => {
+  const { root, opts, client, revocations } = signedFixture();
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  advanceRevocationFloor({ ...opts, nowMs: now, ...revocations(2, {
+    issuedAt: iso(now - 60000), expiresAt: iso(now + 86400000),
+  }) });
+  const pair = join(root, "sets", client.activeKey);
+  const key = "d".repeat(32);
+  const backup = join(root, "undo-" + key);
+  const undo = { active: client.activeKey, key, digest: copyTree(pair, backup) };
+  writeFileSync(join(root, "undo.json"), encode(undo));
+  writeFileSync(join(client.dataDir, "work"), "post-update");
+  const source = treeHash(pair);
+  // A real, disposable failing launcher. Never execute the synthetic PE files.
+  const entry = join(root, "refuse.ts");
+  writeFileSync(entry, "process.exit(1);");
+  const exe = join(root, "aliasmode-cli.exe");
+  unlinkSync(exe);
+  const compiled = Bun.spawnSync([process.execPath, "build", "--compile", "--target=bun-windows-x64-baseline",
+    entry, "--outfile", exe], { cwd: root, stdin: "ignore" });
+  expect(compiled.exitCode).toBe(0);
+  const write = fs.atomicWrite;
+  try {
+    fs.atomicWrite = (file, bytes) => {
+      if (file === join(root, "update-result.json")) throw Error("interrupted during cleanup");
+      write(file, bytes);
+    };
+    expect(() => rollback(root, opts.trust)).toThrow("interrupted during cleanup");
+  } finally { fs.atomicWrite = write; }
+  expect(decode(readFileSync(join(root, block)))).toMatchObject({ phase: "abort", reason: "CANDIDATE_FAILED" });
+  expect(recover(root, opts.trust)).toBe("restored");
+  expect(JSON.parse(readFileSync(join(root, "update-result.json"), "utf8")).reason).toBe("CANDIDATE_FAILED");
+  expect(treeHash(pair)).toBe(source);
+  expect(treeHash(backup)).toBe(undo.digest);
+  expect(readUndo(root)).toEqual(undo);
+}, 20000);
 
 for (const committed of [false, true]) {
   test("interrupted rollback around durable commit, committed=" + committed, () => {
