@@ -52,6 +52,22 @@ function prepareWorkspace(root: string, tx: Operation) {
   return join(scratch, "sets", tx.next);
 }
 
+// Process exit and even an empty job can briefly precede the last image
+// section being released. Retry only the disposable probe tree. Gate,
+// session, access and preflight checks keep their separate admission rules.
+function verifyReleasedWorkspace(scratch: string) {
+  const deadline = performance.now() + 3000;
+  for (;;) {
+    try {
+      inventory(scratch, true);
+      return;
+    } catch (error) {
+      if (failureCode(error) !== "FILE_BUSY" || performance.now() >= deadline) throw error;
+      Bun.sleepSync(50);
+    }
+  }
+}
+
 function stage(root: string, tx: Operation, report: VerifiedUpdateReport, options: VerifyUpdateOptions) {
   const { scratch, candidate, backup } = paths(root, tx);
   const staged = prepareWorkspace(root, tx);
@@ -59,7 +75,7 @@ function stage(root: string, tx: Operation, report: VerifiedUpdateReport, option
   copyTree(join(backup, "data"), join(staged, "data"));
   const appHash = treeHash(stagingAppDir, report.manifest);
   runProbe(scratch, "aliasmode-cli.exe", ["__portable-migrate", report.manifest.appVersion], 42);
-  inventory(scratch, true);
+  verifyReleasedWorkspace(scratch);
   valid(treeHash(stagingAppDir, report.manifest) === appHash);
   fs.atomicWrite(join(staged, originFile), packageOrigin(report));
   if (readdirSync(join(backup, "data")).length) return copyTree(staged, candidate);
@@ -87,7 +103,7 @@ function selfCheck(root: string, tx: Operation, report: VerifiedUpdateReport | n
     // A snapshot can predate the current DB schema. Only the disposable
     // probe copy may migrate. The actual rollback target stays byte-exact.
     runProbe(scratch, "aliasmode-cli.exe", ["__portable-migrate", version], 42);
-    inventory(scratch, true);
+    verifyReleasedWorkspace(scratch);
   } else if (readdirSync(join(candidate, "data")).length) {
     valid(treeHash(staged) === tx.destination);
   }
@@ -95,7 +111,7 @@ function selfCheck(root: string, tx: Operation, report: VerifiedUpdateReport | n
   runProbe(scratch, "aliasmode-cli.exe", ["__portable-check", version], 42);
   runProbe(scratch, "aliasmode-mcp.exe", ["version"], 0);
   runProbe(scratch, "AliasModePortable.exe", ["--background", "--portable-update-probe"], 42);
-  inventory(scratch, true);
+  verifyReleasedWorkspace(scratch);
   valid(treeHash(join(staged, "app")) === appHash);
 }
 
