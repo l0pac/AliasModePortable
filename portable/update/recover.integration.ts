@@ -16,7 +16,7 @@ import { copyTree, discard, inventory, treeHash } from "./tree.ts";
 import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, runProbe } from "./windows.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "./contract.ts";
 import { originFile, packageOrigin, readOrigin } from "./origin.ts";
-import { apply, checkUndo, rollback } from "./transaction.ts";
+import { apply, checkUndo, decisionDigest, rollback } from "./transaction.ts";
 import {
   TEST_CHANNEL, TEST_EXPIRES_ISO, TEST_GIT_SHA, TEST_ISSUED_ISO, TEST_NOW_ISO, TEST_NOW_MS,
   buildSyntheticCleanManagedRoot, createEphemeralTrust, markBootstrap,
@@ -344,6 +344,14 @@ test("ENOSPC saving revocations preserves floor and torn idle writes never autho
   expect(inspectInstalledManagedRoot(root, opts.trust).revocationFloor.minSequence).toBe(2);
 });
 
+test("apply can be pinned to the check decision including the revocation document", () => {
+  const { root, opts, revocations } = signedFixture();
+  const expectedDigest = decisionDigest(verifyUpdatePackageAndAdvanceRevocationFloor(opts));
+  expect(() => apply({ ...opts, ...revocations(2), expectedDigest })).toThrow(expect.objectContaining({ code: "PINNED_HASH_MISMATCH" }));
+  expect(fs.exists(join(root, block))).toBe(false);
+  expect(inspectInstalledManagedRoot(root, opts.trust).revocationFloor.minSequence).toBe(2);
+});
+
 test("low disk stops before block and a second valid signed list cannot replace the first decision", () => {
   const { root, opts, revocations } = signedFixture();
   const space = fs.availableBytes;
@@ -409,20 +417,27 @@ for (const committed of [false, true]) {
     writeFileSync(join(client.dataDir, "work"), "post-update");
     const archive = join(root, "archive-" + client.activeKey);
     const write = fs.atomicWrite;
-    const failAt = join(root, committed ? "journal.json" : "current.json");
-    let failed = false;
-    try {
-      fs.atomicWrite = (file, bytes) => {
-        if (file === failAt && !failed) {
-          failed = true;
-          if (!committed) write(file, bytes);
-          throw Error("interrupted");
-        }
-        write(file, bytes);
-      };
-      expect(() => rollback(root, opts.trust)).toThrow("interrupted");
-    } finally { fs.atomicWrite = write; }
-    expect(failed).toBe(true);
+    if (committed) {
+      // Model death at the success boundary without executing synthetic PE files.
+      const source = copyTree(pair, archive);
+      const destination = copyTree(backup, join(root, "sets", next));
+      write(join(root, "current.json"), pointer(next));
+      record(root, { schema: 1, kind: "rollback", phase: "committed", old: client.activeKey, next,
+        previous: undo, floor: floorHash(root), source, destination });
+    } else {
+      let failed = false;
+      try {
+        fs.atomicWrite = (file, bytes) => {
+          write(file, bytes);
+          if (file === join(root, "current.json") && !failed) {
+            failed = true;
+            throw Error("interrupted");
+          }
+        };
+        expect(() => rollback(root, opts.trust)).toThrow("interrupted");
+      } finally { fs.atomicWrite = write; }
+      expect(failed).toBe(true);
+    }
     expect(recover(root, opts.trust)).toBe(committed ? "committed" : "idle");
     expect(recover(root, opts.trust)).toBe("idle");
     expect(fs.exists(archive)).toBe(committed);

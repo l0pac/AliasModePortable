@@ -5,15 +5,17 @@ import { Database } from "bun:sqlite";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { closeSync, cpSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { importLocal } from "../import.ts";
+import { originFile } from "./origin.ts";
 import { ProfileStore } from "../../store.ts";
 import { buildForkReleaseIdentity, FORK_PRODUCT, FORK_PUBLISHER, FORK_REPOSITORY, parseForkReleaseIdentity } from "./contract.ts";
 import { createCanonicalRevocationFile, deriveEd25519KeyIdentity, packManagedRelease, signPinnedArtifact } from "./release.ts";
 import { markBootstrap } from "./test-fixtures.ts";
 import { discard, treeHash } from "./tree.ts";
 import { block, floorHash, record } from "./recover.ts";
-import { windowsHostFs as fs } from "./windows.ts";
+import { attributes, setAttributes, windowsHostFs as fs } from "./windows.ts";
 
-test("offline stable managed EXE: floor, migration, launch recovery and confirmed archive", () => {
+test("offline stable managed EXE: floor, migration, launch recovery and confirmed archive", async () => {
   const repo = resolve(import.meta.dir, "../..");
   const target = join(repo, "target");
   mkdirSync(target, { recursive: true });
@@ -48,17 +50,31 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   }
   const update = (args: string[], expected = 0) => JSON.parse(run("AliasModeUpdate.exe", args, expected));
   const active = () => JSON.parse(readFileSync(join(root, "current.json"), "utf8")).pair.slice(5) as string;
-  const old = active();
-  const pair = join(root, "sets", old);
-  const identity = join(pair, "app", "fork-release.json");
+  const identity = join(root, "sets", active(), "app", "fork-release.json");
   const original = readFileSync(identity);
   const first = parseForkReleaseIdentity(original);
   expect(update(["status"])).toMatchObject({ channel, installed: { forkBuild: 1 }, trustedKeyIds: [keyId] });
+  for (const name of ["update.block.tmp", "undo.json.tmp", "revocation-state.json.tmp", "update-result.json.tmp"]) {
+    writeFileSync(join(root, name), "{");
+    expect(update(["status"]).recoveryRequired).toBe(true);
+    expect(update(["recover"]).result).toBe("idle");
+    expect(existsSync(join(root, name))).toBe(false);
+  }
+  fs.withGateLock(root, () => {
+    for (const cmd of ["status", "recover"]) expect(update([cmd], 1).code).toBe("FILE_BUSY");
+  });
   const bundle = join(dir, "bundle");
   const next = { ...first, forkBuild: 2 };
   writeFileSync(identity, JSON.stringify(buildForkReleaseIdentity(next)));
   markBootstrap(identity);
   const packed = packManagedRelease({ ...next, sourceManagedRoot: root, outputDir: bundle, compression: "raw" });
+  const third = { ...first, forkBuild: 3 };
+  writeFileSync(identity, JSON.stringify(buildForkReleaseIdentity(third)));
+  markBootstrap(identity);
+  const bundle3 = join(dir, "bundle3");
+  const packed3 = packManagedRelease({ ...third, sourceManagedRoot: root, outputDir: bundle3, compression: "raw" });
+  signPinnedArtifact({ kind: "manifest", artifactPath: packed3.manifestPath, expectedSha256: packed3.manifestSha256,
+    privateKey, outputSigPath: packed3.manifestPath + ".sig" });
   writeFileSync(identity, original);
   markBootstrap(identity);
   signPinnedArtifact({ kind: "manifest", artifactPath: packed.manifestPath, expectedSha256: packed.manifestSha256,
@@ -79,27 +95,53 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   const one = list(1), two = list(2), three = list(3);
   const manifest = readFileSync(packed.manifestPath);
   const check = ["check", "--bundle-dir", bundle];
-  const apply = ["apply", "--bundle-dir", bundle];
+  const firstApply = ["apply", "--bundle-dir", bundle];
   writeFileSync(packed.manifestPath, "{");
   two();
   expect(update(check, 1).code).toBe("SIGNATURE_INVALID");
   expect(update(["status"]).minRevocationSequence).toBe(2);
   one();
-  expect(update(apply, 1).code).toBe("REVOCATION_ROLLBACK");
+  expect(update(firstApply, 1).code).toBe("REVOCATION_ROLLBACK");
   three();
-  expect(update(apply, 1).code).toBe("SIGNATURE_INVALID");
+  expect(update(firstApply, 1).code).toBe("SIGNATURE_INVALID");
   writeFileSync(packed.manifestPath, manifest);
   two();
   expect(update(check, 1).code).toBe("REVOCATION_ROLLBACK");
   three();
-  expect(update(check).candidate.forkBuild).toBe(2);
+  const decision = update(check);
+  expect(decision.candidate.forkBuild).toBe(2);
+  expect(update([...firstApply, "--expected-digest", "0".repeat(64)], 1).code).toBe("PINNED_HASH_MISMATCH");
+  update([...firstApply, "--expected-digest", decision.digest]);
+  const old = active();
+  const pair = join(root, "sets", old);
   const data = join(pair, "data");
-  const db = join(data, "profiles.sqlite");
+  expect(readdirSync(data)).toEqual([]);
+  const proof = readFileSync(join(pair, originFile));
+  expect(JSON.parse(proof.toString())).toMatchObject({
+    signerKeyId: keyId, manifestSha256: packed.manifestSha256, packageSha256: packed.packageSha256,
+  });
+  const source = join(dir, "synthetic-source");
+  mkdirSync(join(source, "profiles", "synthetic"), { recursive: true });
+  writeFileSync(join(source, "config.json"), JSON.stringify({ version: 1, mode: "local" }));
+  const db = join(source, "profiles.sqlite");
   new ProfileStore(db).close();
   const seed = new Database(db);
-  seed.exec("INSERT INTO profiles(id, fingerprint_seed) VALUES('synthetic',1); ALTER TABLE profiles DROP COLUMN pending_cookies_json");
+  seed.exec("INSERT INTO profiles(id, fingerprint_seed) VALUES('synthetic',1)");
   seed.close();
-  mkdirSync(join(data, "profiles", "synthetic"), { recursive: true });
+  const app = join(pair, "app");
+  expect(await importLocal(join(app, "aliasmode-sidecar.exe"), source, first.appVersion,
+    async () => ({ records: [], incomplete: false }), { root, pair, app, data })).toBe(1);
+  const imported = new Database(join(data, "profiles.sqlite"));
+  imported.exec("ALTER TABLE profiles DROP COLUMN pending_cookies_json");
+  imported.close();
+  for (const suffix of ["", ".sig"]) cpSync(rev + suffix, join(bundle3, "revocations.json" + suffix));
+  const apply = ["apply", "--bundle-dir", bundle3];
+  const relative = join("profiles", "synthetic", "тест".repeat(28), "файл".repeat(25));
+  const deep = join(data, relative);
+  mkdirSync(join(deep, ".."), { recursive: true });
+  writeFileSync(deep, "readonly");
+  setAttributes(deep, attributes(deep) | 1);
+  expect(deep.length).toBeGreaterThan(260);
   writeFileSync(join(data, "profiles", "synthetic", "тест.txt"), "synthetic");
   writeFileSync(join(data, "local-api-key.json"), "synthetic-never-print");
   const digest = treeHash(pair);
@@ -115,17 +157,27 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   const live = join(root, "sets", active(), "data");
   expect(readFileSync(join(live, "profiles", "synthetic", "тест.txt"), "utf8")).toBe("synthetic");
   expect(readFileSync(join(live, "local-api-key.json"), "utf8")).toBe("synthetic-never-print");
+  expect(attributes(join(live, relative)) & 1).toBe(1);
   const migrated = new Database(join(live, "profiles.sqlite"), { readonly: true });
   expect(migrated.query("SELECT pending_cookies_json FROM profiles WHERE id='synthetic'").values()).toEqual([["[]"]]);
   migrated.close();
-  expect(update(["status"])).toMatchObject({ undoPresent: true, installed: { forkBuild: 2 } });
+  expect(update(["status"])).toMatchObject({ undoPresent: true, installed: { forkBuild: 3 } });
   expect(treeHash(join(root, "undo-" + old))).toBe(digest);
   expect(update(["rollback"], 1).code).toBe("INVALID_ARGUMENTS");
   writeFileSync(join(live, "after.txt"), "new work");
   const archiveDigest = treeHash(join(root, "sets", active()));
+  const fourth = createCanonicalRevocationFile({ outputPath: join(dir, "4.json"), channel, sequence: 4,
+    issuedAt: iso(now - 60000), expiresAt: iso(now + 86400000),
+    revokedReleases: [...JSON.parse(readFileSync(rev, "utf8")).revokedReleases,
+      { packageSha256: packed3.packageSha256, reason: "x", revokedAt: iso(now - 60000) }] });
+  const signature = signPinnedArtifact({ kind: "revocation", artifactPath: fourth.revocationPath,
+    expectedSha256: fourth.revocationSha256, privateKey, outputSigPath: fourth.revocationPath + ".sig" });
+  update(["check-revocations", "--revocations", fourth.revocationPath, "--revocations-sig", signature.sigPath]);
   const rolled = update(["rollback", "--confirm"]);
   expect(readFileSync(join(root, rolled.archive, "data", "after.txt"), "utf8")).toBe("new work");
   expect(treeHash(join(root, "sets", active()))).toBe(digest);
+  expect(readFileSync(join(root, "sets", active(), originFile))).toEqual(proof);
+  expect(update(["status"])).toMatchObject({ undoPresent: false, installed: { forkBuild: 2 } });
   // Recreate a crash after all committed rollback cleanup except the final unblock.
   record(root, { schema: 1, kind: "rollback", phase: "committed", old: applied.active,
     next: rolled.active, previous: { active: applied.active, key: old, digest },
@@ -143,7 +195,8 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
       previous: null, floor: floorHash(root), source: null, destination: null } as const;
     fs.withGateLock(root, () => {
       record(root, pending);
-      run(exe, [...args], 1);
+      const denied = run(exe, [...args], 1);
+      if (exe !== "AliasModePortable.exe") expect(denied).toContain("FILE_BUSY");
     });
     expect(existsSync(join(root, block))).toBe(true);
     run(exe, [...args], code);
@@ -158,4 +211,5 @@ test("offline stable managed EXE: floor, migration, launch recovery and confirme
   expect(readdirSync(env.APPDATA)).toEqual([]);
   expect(readdirSync(env.LOCALAPPDATA)).toEqual([]);
   discard(dir);
-}, 900_000);
+  discard(join(repo, "dist", name));
+}, 1800_000);

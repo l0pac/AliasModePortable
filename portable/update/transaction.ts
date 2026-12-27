@@ -5,7 +5,7 @@ import { marker } from "../layout.ts";
 import { journal, pointer } from "../managed-contract.ts";
 import {
   failureCode, FORK_RELEASE_FILE, matchesRevokedRelease, parseForkReleaseIdentity, MAX_CLOCK_SKEW_MS,
-  parseUtcTimestamp, requireUpdate, REVOCATION_STATE_FILE, MAX_STATE_BYTES, UpdateRefusal,
+  parseUtcTimestamp, sha256Hex, requireUpdate, REVOCATION_STATE_FILE, MAX_STATE_BYTES, UpdateRefusal,
 } from "./contract.ts";
 import { originFile, packageOrigin, readOrigin } from "./origin.ts";
 import { valid, type Operation, type Undo } from "./operation.ts";
@@ -28,14 +28,14 @@ function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | n
   const bytes = report
     ? report.manifest.package.totalUnpackedBytes + 65536 * report.manifest.package.fileCount +
       treeCost(join(pair, "data")) + launchers.reduce((n, file) => n + fs.plain(join(root, file), false), 0)
-    : treeCost(join(root, "undo-" + undo!.key));
+    : treeCost(join(root, "undo-" + undo!.key)) + launchers.reduce((n, file) => n + fs.plain(join(root, file), false), 0);
   const required = old + 3 * bytes + 256 * 1024 * 1024;
   requireUpdate(Number.isSafeInteger(required) && fs.availableBytes(root) >= required,
     "INSUFFICIENT_SPACE", "Insufficient space for backup, activation and reserve");
 }
 
-function stage(root: string, tx: Operation, report: VerifiedUpdateReport, options: VerifyUpdateOptions) {
-  const { scratch, candidate, backup } = paths(root, tx);
+function prepareWorkspace(root: string, tx: Operation) {
+  const { scratch } = paths(root, tx);
   mkdirSync(scratch);
   for (const dir of ["sets", "roaming", "local", "temp"]) mkdirSync(join(scratch, dir));
   for (const name of [marker, ...launchers]) {
@@ -46,7 +46,12 @@ function stage(root: string, tx: Operation, report: VerifiedUpdateReport, option
   for (const name of ["session.lock", "access.lock", "gate.lock"]) fs.atomicWrite(join(scratch, name), "");
   fs.atomicWrite(join(scratch, "current.json"), pointer(tx.next));
   fs.atomicWrite(join(scratch, "journal.json"), journal(tx.next));
-  const staged = join(scratch, "sets", tx.next);
+  return join(scratch, "sets", tx.next);
+}
+
+function stage(root: string, tx: Operation, report: VerifiedUpdateReport, options: VerifyUpdateOptions) {
+  const { scratch, candidate, backup } = paths(root, tx);
+  const staged = prepareWorkspace(root, tx);
   const { stagingAppDir } = extractCheckedPackage({ ...options, stagingPairDir: staged }, report, fs);
   copyTree(join(backup, "data"), join(staged, "data"));
   const appHash = treeHash(stagingAppDir, report.manifest);
@@ -54,21 +59,41 @@ function stage(root: string, tx: Operation, report: VerifiedUpdateReport, option
   inventory(scratch, true);
   valid(treeHash(stagingAppDir, report.manifest) === appHash);
   fs.atomicWrite(join(staged, originFile), packageOrigin(report));
-  return copyTree(staged, candidate);
+  if (readdirSync(join(backup, "data")).length) return copyTree(staged, candidate);
+
+  // The check may initialize a database and tmp/. Never publish those into a
+  // never-started set: portable-import requires a completely empty directory.
+  mkdirSync(candidate);
+  mkdirSync(join(candidate, "data"));
+  valid(copyTree(stagingAppDir, join(candidate, "app")) === appHash);
+  copyFile(join(staged, originFile), join(candidate, originFile));
+  return treeHash(candidate);
 }
 
-function selfCheck(root: string, tx: Operation, report: VerifiedUpdateReport) {
+function selfCheck(root: string, tx: Operation, report: VerifiedUpdateReport | null, trust: ValidatedTrustConfig) {
   const { scratch, candidate } = paths(root, tx);
-  const staged = join(scratch, "sets", tx.next);
-  valid(treeHash(staged) === tx.destination);
   valid(treeHash(candidate) === tx.destination);
-  treeHash(join(candidate, "app"), report.manifest);
-  runProbe(scratch, "aliasmode-cli.exe", ["__portable-check", report.manifest.appVersion], 42);
+  const origin = readOrigin(candidate, fs, trust);
+  const app = join(candidate, "app");
+  const version = parseForkReleaseIdentity(fs.readSmallFile(join(app, FORK_RELEASE_FILE), 4096)).appVersion;
+  const appHash = treeHash(app, origin?.manifest);
+  if (report) valid(origin?.manifestSha256 === report.manifestSha256 && origin.signerKeyId === report.manifestSignerKeyId);
+  const staged = report ? join(scratch, "sets", tx.next) : prepareWorkspace(root, tx);
+  if (!report) {
+    valid(copyTree(candidate, staged) === tx.destination);
+    // A snapshot can predate the current DB schema. Only the disposable
+    // probe copy may migrate. The actual rollback target stays byte-exact.
+    runProbe(scratch, "aliasmode-cli.exe", ["__portable-migrate", version], 42);
+    inventory(scratch, true);
+  } else if (readdirSync(join(candidate, "data")).length) {
+    valid(treeHash(staged) === tx.destination);
+  }
+  valid(treeHash(join(staged, "app")) === appHash);
+  runProbe(scratch, "aliasmode-cli.exe", ["__portable-check", version], 42);
   runProbe(scratch, "aliasmode-mcp.exe", ["version"], 0);
   runProbe(scratch, "AliasModePortable.exe", ["--background", "--portable-update-probe"], 42);
   inventory(scratch, true);
-  treeHash(join(staged, "app"), report.manifest);
-  treeHash(join(candidate, "app"), report.manifest);
+  valid(treeHash(join(staged, "app")) === appHash);
 }
 
 export function checkUndo(installed: InstalledManagedState, undo: Undo, trust: ValidatedTrustConfig, now = Date.now()) {
@@ -139,7 +164,7 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
         record(root, tx);
         fs.atomicWrite(join(root, "current.json"), pointer(tx.next));
         valid(fs.readSmallFile(join(root, "current.json"), 1024).toString() === pointer(tx.next));
-        if (report) selfCheck(root, tx, report);
+        selfCheck(root, tx, report, trust);
         valid(preflight(root, tx).current === pointer(tx.next));
         valid(treeHash(p.active) === tx.source && treeHash(p.backup) === tx.source &&
           treeHash(p.candidate) === tx.destination);
@@ -166,15 +191,22 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
   return { active: tx.next, archive: report ? null : "archive-" + tx.old };
 }
 
-export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConfig }) {
+export function decisionDigest(report: VerifiedUpdateReport) {
+  return sha256Hex(JSON.stringify(["aliasmode-check-v1", report.installed.activeKey,
+    report.manifestSha256, report.manifest.package.sha256, report.manifestSignerKeyId,
+    report.revocation.payloadSha256, report.signatureDigest]));
+}
+
+export function apply(options: VerifyUpdateOptions & { trust: ValidatedTrustConfig; expectedDigest?: string }) {
   const early = verifyUpdatePackageAndAdvanceRevocationFloor(options);
   const root = early.installed.root;
+  const digest = decisionDigest(early);
+  requireUpdate(options.expectedDigest === undefined || digest === options.expectedDigest,
+    "PINNED_HASH_MISMATCH", "Check decision changed");
   checkSpace(root, join(root, "sets", early.installed.activeKey), early, null);
   return fs.withGateLock(root, () => {
     const checked = verifyUpdatePackageUnderGate(options);
-    if (early.manifestSha256 !== checked.manifestSha256 || early.signatureDigest !== checked.signatureDigest ||
-        early.revocation.payloadSha256 !== checked.revocation.payloadSha256 ||
-        early.installed.activeKey !== checked.installed.activeKey) {
+    if (digest !== decisionDigest(checked)) {
       throw new UpdateRefusal("PACKAGE_HASH_MISMATCH", "Bundle or active set changed");
     }
     return execute(root, inspectInstalledManagedRoot(root, options.trust), options.trust, checked, options);

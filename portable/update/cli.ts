@@ -1,8 +1,8 @@
 /** Root-only offline update helper. Trust is fixed at build time. */
 import { basename, dirname, join, resolve } from "node:path";
-import { failureCode, requireUpdate, UpdateRefusal } from "./contract.ts";
+import { isSha256Hex, failureCode, requireUpdate, UpdateRefusal } from "./contract.ts";
 import { block, idleUndo, pendingStatus, recover, tornWrite } from "./recover.ts";
-import { apply, rollback } from "./transaction.ts";
+import { apply, decisionDigest, rollback } from "./transaction.ts";
 import { embeddedTrust } from "./trust.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
@@ -42,7 +42,7 @@ function runCheck(args: readonly string[], installing: boolean): void {
 
   const flags = parseFlags(
     args,
-    new Set(["--bundle-dir", "--manifest", "--manifest-sig", "--package", "--revocations", "--revocations-sig"]),
+    new Set([...(installing ? ["--expected-digest"] : []), "--bundle-dir", "--manifest", "--manifest-sig", "--package", "--revocations", "--revocations-sig"]),
   );
 
   let manifestPath: string;
@@ -51,6 +51,9 @@ function runCheck(args: readonly string[], installing: boolean): void {
   let revocationPath: string;
   let revocationSigPath: string;
 
+  const expectedDigest = flags.get("--expected-digest");
+  requireUpdate(expectedDigest === undefined || isSha256Hex(expectedDigest), "INVALID_ARGUMENTS", "Invalid digest");
+  flags.delete("--expected-digest");
   const bundleDirArg = flags.get("--bundle-dir");
   requireUpdate(!installing || bundleDirArg, "INVALID_ARGUMENTS", "Expected --bundle-dir");
   if (bundleDirArg !== undefined) {
@@ -89,7 +92,7 @@ function runCheck(args: readonly string[], installing: boolean): void {
     host: windowsHostFs,
   };
   if (installing) {
-    console.log(JSON.stringify({ ok: true, mode: "apply", ...apply(options) }));
+    console.log(JSON.stringify({ ok: true, mode: "apply", ...apply({ ...options, expectedDigest }) }));
     return;
   }
   const report = verifyUpdatePackageAndAdvanceRevocationFloor(options);
@@ -98,6 +101,7 @@ function runCheck(args: readonly string[], installing: boolean): void {
     JSON.stringify({
       ok: true,
       mode: "check-only",
+      digest: decisionDigest(report),
       channel: report.channel,
       installed: {
         appVersion: report.installed.appVersion,
@@ -160,6 +164,10 @@ function runStatus(args: readonly string[]): void {
   requireUpdate(args.length === 0, "INVALID_ARGUMENTS", "Usage: AliasModeUpdate.exe status");
   const rootPath = resolveOwnManagedRoot();
   const trust = embeddedTrust();
+  windowsHostFs.withGateLock(rootPath, () => printStatus(rootPath, trust));
+}
+
+function printStatus(rootPath: string, trust: ReturnType<typeof embeddedTrust>) {
   if (windowsHostFs.exists(join(rootPath, block))) {
     const { kind, phase } = pendingStatus(rootPath, trust);
     console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, kind, phase }));
