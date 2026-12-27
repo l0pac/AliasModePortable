@@ -7,12 +7,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, writeSync } from "node:fs";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
-import { journal as expectedIdleJournal } from "../managed-contract.ts";
+import { journal as expectedIdleJournal, pendingWrites } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { streamVerifyPackage } from "./archive.ts";
 import {
   assertUpgradeAllowed,
   buildForkReleaseIdentity,
+  failureCode,
   FORK_RELEASE_FILE,
   inspectPeFileOnDisk,
   MANAGED_LAUNCHER_PROTOCOL,
@@ -126,10 +127,8 @@ export interface MaterializedStagingApp {
 
 const FORBIDDEN_ROOT_ENTRIES = [
   "update.block",
-  "update.block.tmp",
+  ...pendingWrites,
   "update-work",
-  "journal.json.tmp",
-  "current.json.tmp",
   "portable",
   "portable.txt",
 ] as const;
@@ -548,7 +547,12 @@ function persistVerifiedRevocation(installed: InstalledManagedState, verified: V
   };
   const bytes = Buffer.from(JSON.stringify(persisted));
   parsePersistedRevocationState(bytes);
-  host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), bytes);
+  try {
+    host.atomicWrite(join(installed.root, REVOCATION_STATE_FILE), bytes);
+  } catch (error) {
+    if (failureCode(error) === "INSUFFICIENT_SPACE") throw new UpdateRefusal("INSUFFICIENT_SPACE", "Cannot save revocations");
+    throw error;
+  }
 }
 
 /** Caller must already hold root/gate.lock exclusively. Persists a valid revocation floor before checking the package. */

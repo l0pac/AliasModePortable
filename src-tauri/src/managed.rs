@@ -116,16 +116,21 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+const PENDING: &[&str] = &[
+    "update.block",
+    "update.block.tmp",
+    "journal.json.tmp",
+    "current.json.tmp",
+    "undo.json.tmp",
+    "update-result.json.tmp",
+    "revocation-state.json.tmp",
+];
+
 fn active(root: &Path) -> io::Result<PathBuf> {
-    for name in [
-        "update.block",
-        "update.block.tmp",
-        "update-work",
-        "journal.json.tmp",
-        "current.json.tmp",
-        "portable",
-        "portable.txt",
-    ] {
+    for name in PENDING {
+        absent(root, name)?;
+    }
+    for name in ["update-work", "portable", "portable.txt"] {
         absent(root, name)?;
     }
     require(
@@ -217,7 +222,7 @@ fn physical_exe(path: &Path) -> io::Result<PathBuf> {
 // the call. Admission below reacquires the gate and rechecks every invariant.
 fn recover_if_pending(root: &Path) -> io::Result<()> {
     let gate = shared(&root.join("gate.lock"))?;
-    if absent(root, "update.block").is_ok() && absent(root, "update.block.tmp").is_ok() {
+    if PENDING.iter().all(|name| absent(root, name).is_ok()) {
         return Ok(());
     }
     require(

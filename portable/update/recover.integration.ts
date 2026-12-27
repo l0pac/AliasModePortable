@@ -7,7 +7,7 @@ import {
 import { join, resolve } from "node:path";
 import { checkCandidate } from "../candidate.ts";
 import { ALIASMODE_VERSION } from "../../version.ts";
-import { journal, pointer } from "../managed-contract.ts";
+import { journal, pointer, pendingWrites } from "../managed-contract.ts";
 import { marker } from "../layout.ts";
 import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
@@ -251,6 +251,33 @@ function signedFixture() {
     ...revocations(1), trust: keys.trust, nowMs: TEST_NOW_MS };
   return { root, opts, revocations, client };
 }
+
+test("ENOSPC saving revocations preserves floor and torn idle writes never authorize changes", () => {
+  const { root, opts, revocations } = signedFixture();
+  advanceRevocationFloor(opts);
+  const original = floorHash(root);
+  const write = fs.atomicWrite;
+  const two = revocations(2);
+  try {
+    fs.atomicWrite = file => {
+      writeFileSync(file + ".tmp", "{");
+      throw Object.assign(Error("disk"), { code: "ENOSPC" });
+    };
+    expect(() => advanceRevocationFloor({ ...opts, ...two })).toThrow(expect.objectContaining({ code: "INSUFFICIENT_SPACE" }));
+  } finally { fs.atomicWrite = write; }
+  for (const name of pendingWrites) writeFileSync(join(root, name), "{");
+  expect(() => inspectInstalledManagedRoot(root, opts.trust)).toThrow();
+  const fd = openSync(join(root, "undo.json.tmp"), "r");
+  try {
+    expect(() => recover(root, opts.trust)).toThrow(expect.objectContaining({ code: "FILE_BUSY" }));
+    expect(fs.exists(join(root, "update.block.tmp"))).toBe(true);
+  } finally { closeSync(fd); }
+  expect(recover(root, opts.trust)).toBe("idle");
+  expect(floorHash(root)).toBe(original);
+  for (const name of pendingWrites) expect(fs.exists(join(root, name))).toBe(false);
+  advanceRevocationFloor({ ...opts, ...two });
+  expect(inspectInstalledManagedRoot(root, opts.trust).revocationFloor.minSequence).toBe(2);
+});
 
 test("low disk stops before block and a second valid signed list cannot replace the first decision", () => {
   const { root, opts, revocations } = signedFixture();

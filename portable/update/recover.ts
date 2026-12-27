@@ -1,7 +1,7 @@
 import { readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { marker } from "../layout.ts";
-import { journal, pointer } from "../managed-contract.ts";
+import { journal, pointer, pendingWrites as temps } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { MAX_STATE_BYTES, REVOCATION_STATE_FILE, sha256Hex } from "./contract.ts";
 import { decode, decodeUndo, encode, nextUndo, valid, type Operation, type Undo } from "./operation.ts";
@@ -15,7 +15,9 @@ export const work = "update-work";
 export const undoFile = "undo.json";
 export const launchers = ["AliasModePortable.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"] as const;
 const resultFile = "update-result.json";
-const temps = [block, undoFile, resultFile, "current.json", "journal.json"].map(f => f + ".tmp");
+export function tornWrite(root: string) {
+  return temps.some(name => fs.exists(join(root, name)));
+}
 const same = (left: Undo | null, right: Undo | null) => JSON.stringify(left) === JSON.stringify(right);
 
 export function readUndo(root: string) {
@@ -31,7 +33,6 @@ export function idleUndo(root: string, active: string) {
   const backups = readdirSync(root).filter(n => /^undo-/i.test(n));
   valid(undo ? backups.length === 1 && backups[0] === "undo-" + undo.key : !backups.length);
   if (undo) fs.plain(join(root, "undo-" + undo.key), true);
-  valid(!fs.exists(join(root, undoFile + ".tmp")));
   return undo;
 }
 
@@ -107,11 +108,8 @@ export function cancelDrain(root: string) {
   fs.plain(p.active, true);
   fs.plain(join(p.active, "app"), true);
   fs.plain(join(p.active, "data"), true);
-  const temp = join(root, block + ".tmp");
-  if (fs.exists(temp)) {
-    fs.plain(temp, false);
-    unlinkSync(temp);
-  }
+  checkWrites(root);
+  clearTemps(root);
   unlinkSync(join(root, block));
 }
 
@@ -184,15 +182,15 @@ export function pendingStatus(root: string, trust: ValidatedTrustConfig) {
 export function recover(root: string, trust: ValidatedTrustConfig) {
   return fs.withGateLock(root, () => {
     if (!fs.exists(join(root, block))) {
-      // A torn first write cannot authorize any tree changes. Only discard
-      // its temp when the independent idle contract is intact.
-      const temp = join(root, block + ".tmp");
-      if (fs.exists(temp)) {
-        const view = { ...fs, exists: (file: string) => file !== temp && fs.exists(file) };
+      // No published transaction: temporary bytes never authorize promotion,
+      // deletion of a tree, or rollback of the last published revocation list.
+      if (tornWrite(root)) {
+        const ignored = new Set(temps.map(name => join(root, name)));
+        const view = { ...fs, exists: (file: string) => !ignored.has(file) && fs.exists(file) };
         const { activeKey } = inspectInstalledManagedRoot(root, trust, view);
         idleUndo(root, activeKey);
-        fs.plain(temp, false);
-        unlinkSync(temp);
+        checkWrites(root);
+        clearTemps(root);
       }
       const { activeKey } = inspectInstalledManagedRoot(root, trust, fs);
       idleUndo(root, activeKey);
