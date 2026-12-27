@@ -13,7 +13,7 @@ import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
 import { block, cancelDrain, floorHash, launchers, paths, readUndo, reconcile, record, recover } from "./recover.ts";
 import { copyTree, discard, inventory, treeHash } from "./tree.ts";
-import { attributes, setAttributes, windowsHostFs as fs, withStoppedRoot, withFeedLease, runProbe } from "./windows.ts";
+import { assertNoNtfsAlternateStreams, attributes, probeUnused, setAttributes, windowsHostFs as fs, withStoppedRoot, withFeedLease, runProbe } from "./windows.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE, UpdateRefusal } from "./contract.ts";
 import { originFile, packageOrigin, readOrigin } from "./origin.ts";
 import { apply, checkUndo, decisionDigest, rollback } from "./transaction.ts";
@@ -106,6 +106,27 @@ test("gate refuses immediately without touching the pending operation", () => {
     expect(read(block)).toBe(original);
   });
   expect(run()).toBe("restored");
+});
+
+test("Win32 inspection reports vanished children and parents as ENOENT, never accepts ADS", () => {
+  const { root } = fixture("drain");
+  const child = join(root, "transient");
+  writeFileSync(child, "temp");
+  expect(attributes(child)).toBeGreaterThan(0);
+  unlinkSync(child);
+  for (const path of [child, join(child, "missing")]) {
+    const missing = expect.objectContaining({ code: "ENOENT" });
+    expect(() => attributes(path)).toThrow(missing);
+    for (const dir of [true, false]) {
+      expect(() => assertNoNtfsAlternateStreams(path, dir)).toThrow(missing);
+      expect(() => probeUnused(path, dir)).toThrow(missing);
+    }
+  }
+  mkdirSync(child);
+  writeFileSync(child + ":hidden", "ADS");
+  try {
+    expect(() => fs.plain(child, true)).toThrow(expect.objectContaining({ code: "ADS_DETECTED" }));
+  } finally { unlinkSync(child + ":hidden"); }
 });
 
 test("read-only NTFS copies, deep Cyrillic names and busy disposable files", () => {

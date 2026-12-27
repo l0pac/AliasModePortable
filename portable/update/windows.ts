@@ -115,30 +115,44 @@ function assertSupportedWindowsDrive(targetPath: string): string {
   return drive;
 }
 
-function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): void {
+// Capture GetLastError immediately after a failed Win32 call. Let the caller
+// retry the whole inventory, never skip an entry or assume it had no ADS.
+function inspectionError(code: number): number {
+  if (code === 2 || code === 3) { // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+    throw Object.assign(new Error("Entry disappeared during inspection"), { code: "ENOENT" });
+  }
+  return code;
+}
+
+const ERROR_HANDLE_EOF = 38;
+export function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): void {
   const k32 = win();
   const streamInfo = Buffer.alloc(1024);
   const handle = k32.FindFirstStreamW(fileName(targetPath), 0, streamInfo, 0);
-  if (directory) {
-    if (handle !== -1n) {
-      k32.FindClose(handle);
-      throw new UpdateRefusal("ADS_DETECTED", "Alternate Data Stream attached to directory");
-    }
+  if (handle === -1n) {
+    const code = inspectionError(k32.GetLastError());
+    requireUpdate(directory && code === ERROR_HANDLE_EOF, "UNSAFE_PATH", "Cannot inspect NTFS streams");
     return;
   }
-  requireUpdate(handle !== -1n, "UNSAFE_PATH", "Cannot inspect NTFS file streams");
   try {
+    requireUpdate(!directory, "ADS_DETECTED", "Alternate Data Stream attached to directory");
     const firstName = streamInfo.subarray(8).toString("utf16le").split("\0")[0];
-    const hasMore = k32.FindNextStreamW(handle, streamInfo) !== 0;
-    requireUpdate(firstName === "::$DATA" && !hasMore, "ADS_DETECTED", "Alternate Data Stream attached to file");
+    if (firstName !== "::$DATA" || k32.FindNextStreamW(handle, streamInfo)) {
+      throw new UpdateRefusal("ADS_DETECTED", "Alternate Data Stream attached to file");
+    }
+    requireUpdate(inspectionError(k32.GetLastError()) === ERROR_HANDLE_EOF, "UNSAFE_PATH", "Cannot finish NTFS stream inspection");
   } finally {
     k32.FindClose(handle);
   }
 }
 
 export function attributes(path: string) {
-  const value = win().GetFileAttributesW(fileName(path));
-  requireUpdate(value !== 0xffffffff, "UNSAFE_PATH", "Missing file attributes");
+  const k32 = win();
+  const value = k32.GetFileAttributesW(fileName(path));
+  if (value === 0xffffffff) {
+    inspectionError(k32.GetLastError());
+    throw new UpdateRefusal("UNSAFE_PATH", "Cannot inspect file attributes");
+  }
   return value;
 }
 
@@ -162,7 +176,7 @@ export function copyExclusive(source: string, dest: string) {
 function windowsPlain(targetPath: string, directory: boolean): number {
   assertNoWindowsAdsSyntax(targetPath);
   const attrs = attributes(targetPath);
-  requireUpdate(attrs !== 0xffffffff && (attrs & 0x441400) === 0, "UNSAFE_PATH", "Missing or reparse-redirected path");
+  requireUpdate((attrs & 0x441400) === 0, "UNSAFE_PATH", "Reparse-redirected path");
   const st = lstatSync(targetPath);
   requireUpdate(
     !st.isSymbolicLink() && (directory ? st.isDirectory() : st.isFile() && st.nlink === 1),
@@ -235,10 +249,15 @@ function collectVerifiedStagingEntries(root: string, plainCheck: (p: string, dir
 // Probe all sharing modes, including delete, before copying or cleaning.
 // Directory handles require FILE_FLAG_BACKUP_SEMANTICS. Never follow a reparse point.
 export function probeUnused(path: string, directory: boolean) {
-  const handle = win().CreateFileW(fileName(path), directory || (attributes(path) & 1) ? 0x80010000 : 0xc0010000, 0, null, 3,
+  const k32 = win();
+  const handle = k32.CreateFileW(fileName(path), directory || (attributes(path) & 1) ? 0x80010000 : 0xc0010000, 0, null, 3,
     0x00200000 | (directory ? 0x02000000 : 0), null);
-  requireUpdate(handle !== -1n, "FILE_BUSY", "File in use");
-  win().CloseHandle(handle);
+  if (handle === -1n) {
+    const code = inspectionError(k32.GetLastError());
+    if (code === 32 || code === 33) throw new UpdateRefusal("FILE_BUSY", "File in use");
+    throw new UpdateRefusal("UNSAFE_PATH", "Cannot probe file usage");
+  }
+  k32.CloseHandle(handle);
 }
 
 export function withStoppedRoot<T>(root: string, action: () => T): T {
