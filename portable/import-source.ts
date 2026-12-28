@@ -16,6 +16,7 @@ const key = "local-api-key.json";
 const database = "profiles.sqlite";
 const files = ["config.json", database, "tray.json"];
 const dirs = ["profiles", "extensions"];
+const databaseSideFile = /(?:\.sqlite|\.db)-(?:shm|wal|journal)$/i;
 const buffer = Buffer.allocUnsafe(1024 * 1024);
 export type Scan = () => HostProcessSnapshot | null;
 export type Candidate = { from: string; version: string };
@@ -83,7 +84,7 @@ function entries(data: string, probe: boolean) {
     for (const item of inventory(dir, false, 70, n => n.toLowerCase() === key)) {
       // Chromium can leave this file in TRUNCATE mode. Keep it in the
       // inventory, sharing probes, copy and both subsequent comparisons.
-      if (/(?:\.sqlite|\.db)-(?:shm|wal|journal)$/i.test(item.path)) {
+      if (databaseSideFile.test(item.path)) {
         check(name === "profiles" && item.path.endsWith("/first_party_sets.db-journal") &&
           !item.dir && item.size === 0, "Source has a database side file.");
       }
@@ -104,7 +105,7 @@ function snapshot(source: string, skipKey: boolean, info?: Preview) {
   check(keys.length <= 1, "Ambiguous key filename.");
   // Never open, hash or copy the key, even when skipping it.
   for (const n of names) {
-    check(!/^(?:profiles\.sqlite-(?:wal|shm|journal)|pending-sync\.sqlite(?:-.*)?)$/i.test(n),
+    check(!databaseSideFile.test(n) && !/^pending-sync\.sqlite(?:-.*)?$/i.test(n),
       "Source has live database or pending changes.");
     check(![...files, ...dirs].some(f => f === n.toLowerCase() && f !== n), "Ambiguous source file name.");
   }

@@ -103,10 +103,10 @@ test("reject path aliases, overlap and same-length source mutations", () => {
   })).toThrow("changed");
 });
 
-test.each(["zero", "nonempty", "live", "ads", "hardlink", "extension", "wal", "other", "directory"])(
+test.each(["zero", "nonempty", "live", "ads", "hardlink", "root", "extension", "wal", "other", "directory"])(
   "Chromium TRUNCATE journal under a closed profile: %s", kind => {
     const { from, stage, run, file } = fixture();
-    const sub = kind === "extension" ? "extensions/example" : "profiles/example";
+    const sub = kind === "root" ? "" : kind === "extension" ? "extensions/example" : "profiles/example";
     mkdirSync(join(from, sub), { recursive: true });
     const name = kind === "other" ? "other.db-journal" : "first_party_sets.db-journal";
     const path = join(from, sub, name);

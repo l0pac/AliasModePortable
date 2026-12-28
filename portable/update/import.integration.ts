@@ -1,6 +1,7 @@
 /** Stop the in-process writer at durable boundaries, restore the real I/O
  * methods, then run recovery twice. No production fault flags or PID kills. */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as windows from "./windows.ts";
 import { Database } from "bun:sqlite";
 import { legacy } from "../import-schema.ts";
 import { basename, join } from "node:path";
@@ -166,12 +167,29 @@ test("torn first write never authorizes cleaning a workspace", () => {
   expect(existsSync(f.file("update-work"))).toBe(true);
 });
 
-test.each(["transient", "persistent"])("migration refusal survives %s workspace access denial", kind => {
+function legacyFixture() {
   const f = fixture();
   const db = new Database(join(f.from, "profiles.sqlite"));
   db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
   db.close();
   f.args[3] = legacy;
+  return f;
+}
+
+test("a still-stopping migration leaves its workspace untouched and retains its reason", () => {
+  const f = legacyFixture();
+  const probe = spyOn(windows, "runProbe").mockImplementation(() => {
+    throw new windows.ProbeStillStopping("CANDIDATE_TIMEOUT", "still stopping");
+  });
+  try { expect(f.run).toThrow("still stopping"); } finally { probe.mockRestore(); }
+  expect(existsSync(f.file("update-work/aliasmode-cli.exe"))).toBe(true);
+  expect(f.read("current.json")).toBe(pointer(f.old));
+  expect(f.recover()).toBe("restored");
+  expect(JSON.parse(f.read("import-result.json")).reason).toBe("CANDIDATE_TIMEOUT");
+});
+
+test.each(["transient", "persistent"])("migration refusal survives %s workspace access denial", kind => {
+  const f = legacyFixture();
   // CreateProcessW refuses this non-executable. No test hooks in the helper.
   writeFileSync(f.file("aliasmode-cli.exe"), "invalid image");
   const { atomicWrite, plain } = fs;

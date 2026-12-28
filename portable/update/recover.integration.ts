@@ -634,26 +634,30 @@ test("feed lease serializes downloads without blocking launches, drain refuses m
   await withFeedLease(root, async () => {});
 });
 
-test("both inventories retry vanished WebView children, expired revocations still prevent the first copy", () => {
+test.each(["vanished", "access denied"])("retry both WebView inventories on %s and recheck freshness before copying", kind => {
   const { root, opts, client } = signedFixture();
   const temp = join(client.dataDir, "cache.tmp");
   const plain = fs.plain;
-  let vanished = 0;
+  let failures = 0;
+  let inject = true;
   fs.plain = (path, dir) => {
-    if (path === temp) {
+    if (path === temp && inject) {
+      failures++;
+      inject = false;
+      if (kind === "access denied") throw Object.assign(new Error("denied"), { code: "EACCES" });
       unlinkSync(temp); // after readdir, immediately before GetFileAttributesW
-      vanished++;
     }
     return plain(path, dir);
   };
   try {
     writeFileSync(temp, "");
     expect(() => apply(opts, () => {
-      expect(vanished).toBe(1);
+      expect(failures).toBe(1);
+      inject = true;
       writeFileSync(temp, "");
       opts.nowMs = Date.parse(TEST_EXPIRES_ISO);
     })).toThrow(expect.objectContaining({ code: "REVOCATION_STALE" }));
-    expect(vanished).toBe(2);
+    expect(failures).toBe(2);
   } finally { fs.plain = plain; }
   expect(fs.exists(join(root, block))).toBe(false);
   expect(fs.exists(join(root, "update-work"))).toBe(false);

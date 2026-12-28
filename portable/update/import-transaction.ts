@@ -140,18 +140,23 @@ function report(root: string, outcome: "committed" | "restored" | "refused", rea
   fs.atomicWrite(join(root, result), JSON.stringify({ schema: 1, outcome, reason }));
 }
 
-// Never use a path from disk as a cleanup target. Bind the fixed, newly
-// created work directory to its NTFS file ID before writing any contents.
-function reconcile(root: string, trust: Trust, reason = "INTERRUPTED") {
+function pendingState(root: string) {
   ensureStopped(root);
   const tx = read(root);
-  const p = paths(root, tx);
   valid(tx.floor === floor(root));
   const current = fs.readSmallFile(join(root, "current.json"), 1024).toString();
   const idle = fs.readSmallFile(join(root, "journal.json"), 1024).toString();
   const committed = current === pointer(tx.next);
   valid(committed ? tx.destination : current === pointer(tx.old));
   valid(idle === journal(tx.old) || (committed && idle === journal(tx.next)));
+  return { tx, idle, committed };
+}
+
+// Never use a path from disk as a cleanup target. Bind the fixed, newly
+// created work directory to its NTFS file ID before writing any contents.
+function reconcile(root: string, trust: Trust, reason = "INTERRUPTED") {
+  const { tx, idle, committed } = pendingState(root);
+  const p = paths(root, tx);
   const moved = fs.exists(p.archive), published = fs.exists(p.candidate);
   valid(moved ? committed && !fs.exists(p.active) : fs.exists(p.active));
   valid(published ? tx.destination : !committed);
@@ -252,12 +257,7 @@ export function pendingImportStatus(root: string, trust: Trust) {
     inspectIdleTemps(root, trust);
     return "temporary";
   }
-  ensureStopped(root);
-  const tx = read(root);
-  valid(tx.floor === floor(root));
-  const current = fs.readSmallFile(join(root, "current.json"), 1024).toString();
-  const committed = current === pointer(tx.next);
-  valid(committed ? tx.destination : current === pointer(tx.old));
+  const { tx, committed } = pendingState(root);
   checkRelease(inspectManagedPair(root, committed ? tx.next : tx.old, trust), trust);
   return committed ? "committed" : "prepare";
 }
@@ -371,16 +371,16 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
         return info;
       });
     }
-    let activated = false;
+    let activationStarted = false;
     try {
       if (readdirSync(installed.data).length) throw new ImportError("Use an unused package. Import never merges profiles.");
       return withSource(root, candidates[0]!, skipKey, scan, source => {
-        activated = true;
+        activationStarted = true;
         activate(installed, source, trust);
         return { imported: source.profiles, version: source.version };
       }, undefined, installed.appVersion);
     } catch (error) {
-      if (!activated && !importPendingAt(root)) report(root, "refused", refusal(error));
+      if (!activationStarted && !importPendingAt(root)) report(root, "refused", refusal(error));
       throw error;
     }
   }, 0));
