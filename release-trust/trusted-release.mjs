@@ -48,9 +48,9 @@ export function checkEvidence(e) {
       !e.review.reviewer || e.review.reviewer === e.pr.importAuthor)
     fail('нет независимого одобрения exact SHA');
   if (!Array.isArray(e.checks) || !e.requiredChecks?.length) fail('неполный список обязательных проверок');
-  const byName = new Map(e.checks.map((c) => [c.name, c]));
   for (const name of e.requiredChecks) {
-    const c = byName.get(name);
+    const matches = e.checks.filter((c) => c.name === name);
+    const c = matches.length === 1 ? matches[0] : null;
     if (!c || c.sha !== e.candidateSha || c.conclusion !== 'success' || c.skipped || c.xfail || c.xpass || c.errors)
       fail(`проверка ${name} отсутствует, sha/conclusion неверны или есть skipped/xfail/xpass/errors`);
     if (!c.counts || ['skipped', 'xfail', 'xpass', 'errors'].some((k) => c.counts[k] !== 0))
@@ -81,11 +81,18 @@ export function collectGithubEvidence(prNumber, requiredChecks) {
   let upstreamSha = tagRef.object.sha;
   if (tagRef.object.type === 'tag') upstreamSha = ghJson(`repos/aliasmode/aliasmode/git/tags/${upstreamSha}`).object.sha;
   if (upstreamSha !== stamp.upstreamSha) fail('upstream тег указывает на другой SHA');
-  const importCommit = ghJson(`repos/l0pac/AliasModePortable/commits/${stamp.importSha}`);
+  const history = ghRows(`repos/l0pac/AliasModePortable/commits?sha=${head}&per_page=100`, '.[] | @json');
+  const imports = history.filter((c) => c.parents?.some((p) => p.sha === stamp.baseSha) && c.parents?.some((p) => p.sha === stamp.upstreamSha));
+  if (imports.length !== 1) fail('не найден ровно один upstream merge commit с закреплёнными родителями');
+  const importSha = imports[0].sha;
+  const importedInfo = ghJson(`repos/l0pac/AliasModePortable/contents/UPSTREAM_IMPORT.json?ref=${importSha}`);
+  if (Buffer.from(importedInfo.content, 'base64').toString('utf8') !== Buffer.from(info.content, 'base64').toString('utf8'))
+    fail('PR изменил UPSTREAM_IMPORT.json после доверенного импорта');
+  const importCommit = ghJson(`repos/l0pac/AliasModePortable/commits/${importSha}`);
   const reviews = ghRows(`repos/l0pac/AliasModePortable/pulls/${prNumber}/reviews?per_page=100`, '.[] | @json');
   if (reviews.some((r) => r.state === 'CHANGES_REQUESTED' && r.commit_id === head)) fail('reviewer запросил изменения для этого SHA');
   const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commit_id === head && r.user?.login !== importer);
-  const runs = ghJson(`repos/l0pac/AliasModePortable/commits/${head}/check-runs?per_page=100`).check_runs ?? [];
+  const runs = ghRows(`repos/l0pac/AliasModePortable/commits/${head}/check-runs?per_page=100`, '.check_runs[] | @json');
   const files = ghRows(`repos/l0pac/AliasModePortable/pulls/${prNumber}/files?per_page=100`, '.[] | @json');
   const checks = runs.map((r) => {
     const match = /release-gate:\s*(\{[^\r\n]+\})/.exec(r.output?.summary ?? '');
@@ -95,7 +102,7 @@ export function collectGithubEvidence(prNumber, requiredChecks) {
       skipped: r.conclusion === 'skipped', xfail: false, xpass: false, errors: r.conclusion === 'failure' ? 1 : 0, counts };
   });
   return { schema: 1, repository: 'l0pac/AliasModePortable', upstreamTag: stamp.upstreamTag,
-    upstreamSha: stamp.upstreamSha, importSha: stamp.importSha, importBaseSha: stamp.baseSha,
+    upstreamSha: stamp.upstreamSha, importSha, importBaseSha: stamp.baseSha,
     importParents: importCommit.parents.map((p) => p.sha), candidateSha: head,
     patchHashes: stamp.patchHashes.map((p) => p.sha256),
     pr: { state: pr.state, headSha: head, base: pr.base.ref, mergeable: pr.mergeable === true,

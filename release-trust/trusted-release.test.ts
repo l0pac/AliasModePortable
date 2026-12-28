@@ -53,6 +53,8 @@ describe('isolated release trust gates', () => {
   test('rejects foreign SHA, skipped/xfail checks, conflicted imports, and missing independent approval', () => {
     const e: any = { schema: 1, repository: 'l0pac/AliasModePortable', upstreamTag: 'v0.1.0-beta.99', upstreamSha: sha('u'), importSha: sha('i'), importBaseSha: sha('b'), importParents: [sha('u'), sha('b')], candidateSha: sha('c'), patchHashes: [hash('p')], pr: { state: 'open', headSha: sha('c'), base: 'main', mergeable: true, importAuthor: 'one', workflowChanges: false }, review: { state: 'approved', commitSha: sha('c'), reviewer: 'two' }, requiredChecks: ['test'], checks: [{ name: 'test', sha: sha('c'), conclusion: 'success', counts: { skipped: 0, xfail: 0, xpass: 0, errors: 0 } }] };
     expect(checkEvidence(e)).toBe(true);
+    e.patchHashes = []; expect(checkEvidence(e)).toBe(true); e.patchHashes = [hash('p')];
+    e.checks.push({ ...e.checks[0] }); expect(() => checkEvidence(e)).toThrow('sha/conclusion'); e.checks.pop();
     e.checks[0].xfail = true; expect(() => checkEvidence(e)).toThrow('skipped/xfail'); delete e.checks[0].xfail;
     e.review.commitSha = sha('other'); expect(() => checkEvidence(e)).toThrow('независимого'); e.review.commitSha = sha('c');
     e.pr.mergeable = false; expect(() => checkEvidence(e)).toThrow('конфликтует');
