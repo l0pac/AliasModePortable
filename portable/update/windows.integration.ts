@@ -283,8 +283,11 @@ test(
         ALIASMODE_UPDATE_PUBLIC_KEY: relIdentity.spkiBase64,
         ALIASMODE_UPDATE_CHANNEL: channel,
       });
+      const local = runExe(updaterExe, ["status"], sandbox, decoyEnv);
+      expect(local.exitCode).toBe(0);
+      expect(JSON.parse(local.stdout)).toMatchObject({ trustedKeyIds: [], channel: null, importPending: false });
       for (const args of [
-        ["status"],
+        ["apply", "--bundle-dir", bundleDir],
         ["check-revocations", "--revocations", rev1Path, "--revocations-sig", rev1SigPath],
         ["check", "--bundle-dir", bundleDir],
       ]) {

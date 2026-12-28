@@ -26,11 +26,22 @@ test("root CLI selects only the named beta.80, probes the copy and preserves bot
   for (const folder of [env.APPDATA, env.LOCALAPPDATA, env.TEMP]) mkdirSync(folder);
   cpSync(build, root, { recursive: true, errorOnExist: true });
   const clean = pointer();
+  const secret = "synthetic-import-key-do-not-print";
+  const helper = "AliasModeUpdate.exe";
+  const status = () => JSON.parse(run(["status"], 0, helper));
+  for (const name of ["import.block.tmp", "current.json.tmp", "update.block.tmp"]) {
+    const path = join(root, name);
+    writeFileSync(path, "{");
+    expect(status()).toMatchObject({ recoveryRequired: true, importPending: name === "import.block.tmp", phase: "temporary" });
+    expect(read(path)).toBe("{");
+    expect(JSON.parse(run(["recover"], 0, helper)).result).toBe("idle");
+    expect(existsSync(path)).toBe(false);
+    expect(pointer()).toBe(clean);
+  }
   assertNoInstallerMarkers(readFileSync(join(clean, "app", "aliasmode-sidecar.exe")), "managed sidecar");
   const oldApp = source(80);
   cpSync(join(oldApp, "app"), join(old, "app"), { recursive: true, errorOnExist: true });
   cpSync(join(oldApp, "aliasmode-portable.json"), join(old, "aliasmode-portable.json"));
-  const secret = "synthetic-import-key-do-not-print";
   function run(args: string[], expected = 0, exe = "aliasmode-cli.exe", base = root) {
     const proc = Bun.spawnSync([join(base, exe), ...args], { cwd: base, env, windowsHide: true,
       stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -87,12 +98,16 @@ test("root CLI selects only the named beta.80, probes the copy and preserves bot
   fs.atomicWrite(join(root, "import.block"), JSON.stringify({ payload, checksum: sha256Hex(payload) }));
   fs.atomicWrite(join(root, "journal.json"), journal(previous));
   fs.publishDirectory(archive, clean);
+  expect(status()).toMatchObject({ importPending: true, kind: "import", phase: "committed" });
   expect(run(["list"])).toContain("chosen");
   expect(existsSync(join(root, "import.block"))).toBe(false);
   expect(read(join(root, "journal.json"))).toBe(journal(basename(pointer())));
   run([cmd, ...other], 1);
   run(["recover"], 0, "AliasModeUpdate.exe");
-  expect(run(["status"], 1, "AliasModeUpdate.exe")).toContain("UNTRUSTED_BUILD");
+  expect(status()).toMatchObject({ recoveryRequired: false, importPending: false, trustedKeyIds: [] });
+  for (const args of [["check"], ["apply"], ["rollback", "--confirm"], ["check-revocations"]]) {
+    expect(run(args, 1, helper)).toContain("UNTRUSTED_BUILD");
+  }
   for (const path of [env.APPDATA, env.LOCALAPPDATA]) expect(readdirSync(path)).toEqual([]);
   discard(dir);
 }, 600_000);

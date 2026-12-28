@@ -87,9 +87,13 @@ function checkRelease(installed: InstalledManagedState, trust: Trust) {
   }
 }
 
-function ensureStopped(root: string) {
+function checkFeed(root: string) {
   const feed = join(root, "feed.lock");
   if (fs.exists(feed)) openSource(feed)();
+}
+
+function ensureStopped(root: string) {
+  checkFeed(root);
   for (const name of [block, "portable", "portable.txt", "app", "data", ...pendingWrites.filter(n =>
     n !== "current.json.tmp" && n !== "journal.json.tmp")]) absent(root, name);
   valid(fs.readSmallFile(join(root, marker), 1024).toString() === JSON.stringify(managedMarker));
@@ -207,20 +211,44 @@ export function importPendingAt(root: string) {
   return importPending.some(name => fs.exists(join(root, name)));
 }
 
+// Inspect the published idle pair independently of torn bytes. Never hide a
+// published operation, work directory, conflicting layout or mixed writers.
+export function inspectIdleTemps(root: string, trust: Trust) {
+  const importing = importPendingAt(root);
+  const names = importing ? [temp, resultTemp] : pendingWrites;
+  const ignored = new Set(names.map(name => join(root, name)));
+  const view = { ...fs, exists: (file: string) => !ignored.has(file) && fs.exists(file) };
+  for (const name of ["app", "data"]) absent(root, name);
+  const installed = inspectInstalledManagedRoot(root, trust, view);
+  checkRelease(installed, trust);
+  idleUndo(root, installed.activeKey);
+  const files = [...ignored].filter(file => fs.exists(file));
+  for (const file of files) fs.plain(file, false);
+  return { installed, files };
+}
+
+export function pendingImportStatus(root: string, trust: Trust) {
+  if (!fs.exists(join(root, record))) {
+    inspectIdleTemps(root, trust);
+    return "temporary";
+  }
+  ensureStopped(root);
+  const tx = read(root);
+  valid(tx.floor === floor(root));
+  const current = fs.readSmallFile(join(root, "current.json"), 1024).toString();
+  const committed = current === pointer(tx.next);
+  valid(committed ? tx.destination : current === pointer(tx.old));
+  checkRelease(inspectManagedPair(root, committed ? tx.next : tx.old, trust), trust);
+  return committed ? "committed" : "prepare";
+}
+
 export function recoverImport(root: string, trust: Trust) {
   return fs.withGateLock(root, () => withStoppedRoot(root, () => {
-    ensureStopped(root);
     if (fs.exists(join(root, record))) return reconcile(root, trust);
-    // A torn first write cannot authorize touching any directory or pointer.
-    for (const name of [work, ...pendingWrites]) absent(root, name);
-    const key = /^\{"pair":"sets\/([a-f0-9]{32})"\}$/.exec(fs.readSmallFile(join(root, "current.json"), 1024).toString())?.[1];
-    valid(key && fs.readSmallFile(join(root, "journal.json"), 1024).toString() === journal(key));
-    checkRelease(inspectManagedPair(root, key, trust), trust);
-    idleUndo(root, key);
-    for (const name of [temp, resultTemp]) {
-      const file = join(root, name);
-      if (fs.exists(file)) { fs.plain(file, false); probeUnused(file, false); unlinkSync(file); }
-    }
+    checkFeed(root);
+    const { files } = inspectIdleTemps(root, trust);
+    for (const file of files) probeUnused(file, false);
+    for (const file of files) unlinkSync(file);
     return "idle";
   }, 0));
 }

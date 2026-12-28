@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
   renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { ProfileStore } from "../../store.ts";
 import { ALIASMODE_VERSION } from "../../version.ts";
-import { journal, launchContext, pointer, select } from "../managed-contract.ts";
+import { journal, launchContext, pendingWrites, pointer, select } from "../managed-contract.ts";
 import { managedImport, recoverImport } from "./import-transaction.ts";
 import { buildSyntheticCleanManagedRoot, markBootstrap } from "./test-fixtures.ts";
 import { discard, treeHash } from "./tree.ts";
@@ -162,6 +162,25 @@ test("torn first write never authorizes cleaning a workspace", () => {
   mkdirSync(f.file("update-work"));
   expect(f.recover).toThrow();
   expect(existsSync(f.file("update-work"))).toBe(true);
+});
+
+test("keyless idle cleanup never promotes temporary bytes or processes an update", () => {
+  const f = fixture();
+  for (const name of pendingWrites) writeFileSync(f.file(name), pointer("f".repeat(32)));
+  const held = openSync(f.file("revocation-state.json.tmp"), "r");
+  try { expect(f.recover).toThrow(); } finally { closeSync(held); }
+  for (const name of ["update.block", "import.block.tmp", "revocation-state.json"]) {
+    writeFileSync(f.file(name), "{}");
+    expect(f.recover).toThrow();
+    expect(f.read(name)).toBe("{}");
+    unlinkSync(f.file(name));
+  }
+  for (const name of pendingWrites) expect(existsSync(f.file(name))).toBe(true);
+  expect(f.recover()).toBe("idle");
+  for (const name of pendingWrites) expect(existsSync(f.file(name))).toBe(false);
+  expect(f.read("current.json")).toBe(pointer(f.old));
+  expect(f.read("journal.json")).toBe(journal(f.old));
+  expect(existsSync(f.file("revocation-state.json"))).toBe(false);
 });
 
 test("recover a partial pointer but preserve unrelated temp bytes", () => {

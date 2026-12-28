@@ -7,7 +7,7 @@ import { isSha256Hex, failureCode, requireUpdate, UpdateRefusal } from "./contra
 import { block, idleUndo, pendingStatus, recover, tornWrite } from "./recover.ts";
 import { apply, decisionDigest, rollback } from "./transaction.ts";
 import { embeddedTrust, importTrust } from "./trust.ts";
-import { importPendingAt, managedImport, recoverImport } from "./import-transaction.ts";
+import { importPendingAt, inspectIdleTemps, managedImport, pendingImportStatus, recoverImport } from "./import-transaction.ts";
 import { refusal } from "../import-source.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
@@ -168,27 +168,34 @@ function runCheckRevocations(args: readonly string[]): void {
 function runStatus(args: readonly string[]): void {
   requireUpdate(args.length === 0, "INVALID_ARGUMENTS", "Usage: AliasModeUpdate.exe status");
   const rootPath = resolveOwnManagedRoot();
-  const trust = embeddedTrust();
+  const trust = importTrust();
   windowsHostFs.withGateLock(rootPath, () => printStatus(rootPath, trust));
 }
 
-function printStatus(rootPath: string, trust: ReturnType<typeof embeddedTrust>) {
+function printStatus(rootPath: string, trust: ReturnType<typeof importTrust>) {
   if (windowsHostFs.exists(join(rootPath, block))) {
+    requireUpdate(trust, "UNTRUSTED_BUILD", "Update recovery requires trusted keys");
     const { kind, phase } = pendingStatus(rootPath, trust);
-    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, kind, phase }));
+    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, importPending: false, kind, phase }));
     return;
   }
+  if (importPendingAt(rootPath)) {
+    const phase = pendingImportStatus(rootPath, trust);
+    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, importPending: true, kind: "import", phase }));
+    return;
+  }
+  const bootstrap = !trust ? inspectIdleTemps(rootPath, trust).installed : undefined;
   if (tornWrite(rootPath)) {
-    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, phase: "temporary" }));
+    console.log(JSON.stringify({ ok: true, mode: "status", recoveryRequired: true, importPending: false, phase: "temporary" }));
     return;
   }
-  const installed = inspectInstalledManagedRoot(rootPath, trust, windowsHostFs);
+  const installed = bootstrap ?? inspectInstalledManagedRoot(rootPath, trust, windowsHostFs);
   const undo = idleUndo(installed.root, installed.activeKey);
   console.log(
     JSON.stringify({
       ok: true,
-      mode: "status", recoveryRequired: false, undoPresent: !!undo,
-      channel: trust.channel,
+      mode: "status", recoveryRequired: false, importPending: false, undoPresent: !!undo,
+      channel: trust?.channel ?? null,
       installed: {
         appVersion: installed.appVersion,
         forkBuild: installed.forkBuild,
@@ -196,7 +203,7 @@ function printStatus(rootPath: string, trust: ReturnType<typeof embeddedTrust>) 
         launcherProtocol: installed.launcherProtocol,
       },
       minRevocationSequence: installed.revocationFloor.minSequence,
-      trustedKeyIds: [...trust.keys.keys()],
+      trustedKeyIds: trust ? [...trust.keys.keys()] : [],
     }),
   );
 }
