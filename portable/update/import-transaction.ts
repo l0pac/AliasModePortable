@@ -10,7 +10,8 @@ import { ImportError } from "../import.ts";
 import { marker } from "../layout.ts";
 import managedMarker from "../managed-marker.json";
 import { importPending, journal, launchContext, pendingWrites, pointer } from "../managed-contract.ts";
-import { isSha256Hex, matchesRevokedRelease, MAX_STATE_BYTES, REVOCATION_STATE_FILE, sha256Hex } from "./contract.ts";
+import { failureCode, isSha256Hex, matchesRevokedRelease, MAX_STATE_BYTES, REVOCATION_STATE_FILE, sha256Hex,
+  updateErrorCodes } from "./contract.ts";
 import { decodeUndo, encode, valid, type Undo } from "./operation.ts";
 import { originFile } from "./origin.ts";
 import { block, floorHash, idleUndo, launchers, readUndo, undoFile, work } from "./recover.ts";
@@ -19,7 +20,7 @@ import { copyTree, discard, inventory, treeCost, treeHash } from "./tree.ts";
 import type { ValidatedTrustConfig } from "./trust.ts";
 import { hashFileOnDisk, inspectInstalledManagedRoot, inspectManagedPair, verifyPersistedBaseline,
   type InstalledManagedState } from "./verify.ts";
-import { openSource, probeUnused, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
+import { openSource, probeUnused, ProbeStillStopping, runProbe, windowsHostFs as fs, withStoppedRoot } from "./windows.ts";
 
 const [record, temp, resultTemp] = importPending;
 const result = "import-result.json";
@@ -28,6 +29,7 @@ type Trust = ValidatedTrustConfig | undefined;
 type Transaction = {
   schema: 1; old: string; next: string; source: string; floor: string | null;
   previous: Undo | null; workspace: string | null; destination: string | null;
+  reason?: ReturnType<typeof failureCode>;
 };
 
 function serialize(tx: Transaction) {
@@ -37,7 +39,7 @@ function serialize(tx: Transaction) {
 
 function read(root: string): Transaction {
   const raw = fs.readSmallFile(join(root, record), 4096);
-  const { schema, old, next, source, floor, previous, workspace, destination } = JSON.parse(JSON.parse(raw.toString()).payload);
+  const { schema, old, next, source, floor, previous, workspace, destination, reason } = JSON.parse(JSON.parse(raw.toString()).payload);
   const key = (v: unknown) => typeof v === "string" && /^[0-9a-f]{32}$/.test(v);
   valid(schema === 1 && key(old) && key(next) && next !== old && isSha256Hex(source));
   valid(floor === null || isSha256Hex(floor));
@@ -45,7 +47,9 @@ function read(root: string): Transaction {
   valid(destination === null || (workspace && isSha256Hex(destination)));
   const undo = previous === null ? null : decodeUndo(Buffer.from(encode(previous)));
   valid(!undo || (undo.active === old && undo.key !== next));
-  const tx = { schema, old, next, source, floor, previous: undo, workspace, destination };
+  valid(reason === undefined || (workspace && destination === null &&
+    (reason === "IO_FAILURE" || updateErrorCodes.includes(reason))));
+  const tx = { schema, old, next, source, floor, previous: undo, workspace, destination, reason };
   valid(raw.equals(Buffer.from(serialize(tx))));
   return tx;
 }
@@ -218,7 +222,7 @@ function reconcile(root: string, trust: Trust, reason = "INTERRUPTED") {
   idleUndo(root, active);
   valid(fs.readSmallFile(join(root, "journal.json"), 1024).toString() === journal(active));
   const outcome = committed ? "committed" : "restored";
-  report(root, outcome, committed ? null : reason);
+  report(root, outcome, committed ? null : tx.reason ?? reason);
   unlinkSync(join(root, record));
   return outcome;
 }
@@ -290,6 +294,7 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
   valid(!fs.exists(p.scratch) && !fs.exists(p.candidate) && !fs.exists(p.archive));
   checkUndo(root, tx, false);
   save(root, tx);
+  let probe: "running" | "waiting" | undefined;
   try {
     mkdirSync(p.scratch);
     tx.workspace = identity(p.scratch);
@@ -299,8 +304,11 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     const data = join(staged, "data");
     source.copy(data);
     if (source.version === legacy) {
+      probe = "running";
       runProbe(p.scratch, "aliasmode-cli.exe", ["__portable-migrate", installed.appVersion], 42);
+      probe = "waiting";
       verifyReleasedWorkspace(p.scratch);
+      probe = undefined;
     }
     source.verifyCopy(data);
     valid(readdirSync(data).every(n => ["profiles", "profiles.sqlite", "extensions", "config.json", "tray.json", "tmp"].includes(n)));
@@ -328,6 +336,13 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     absent(root, "current.json.tmp");
     fs.atomicWrite(join(root, "current.json"), pointer(tx.next));
   } catch (error) {
+    if (probe) {
+      // Record the primary refusal before attempting cleanup. An unconfirmed
+      // job or an exhausted release check leaves the block for later recovery.
+      save(root, { ...tx, reason: failureCode(error) });
+      if (error instanceof ProbeStillStopping || probe === "waiting") throw error;
+      try { verifyReleasedWorkspace(p.scratch); } catch { throw error; }
+    }
     if (reconcile(root, trust, refusal(error)) === "committed") return;
     throw error;
   }
@@ -356,14 +371,16 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
         return info;
       });
     }
+    let activated = false;
     try {
       if (readdirSync(installed.data).length) throw new ImportError("Use an unused package. Import never merges profiles.");
       return withSource(root, candidates[0]!, skipKey, scan, source => {
+        activated = true;
         activate(installed, source, trust);
         return { imported: source.profiles, version: source.version };
       }, undefined, installed.appVersion);
     } catch (error) {
-      if (!importPendingAt(root)) report(root, "refused", refusal(error));
+      if (!activated && !importPendingAt(root)) report(root, "refused", refusal(error));
       throw error;
     }
   }, 0));

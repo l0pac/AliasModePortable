@@ -1,6 +1,8 @@
 /** Stop the in-process writer at durable boundaries, restore the real I/O
  * methods, then run recovery twice. No production fault flags or PID kills. */
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { legacy } from "../import-schema.ts";
 import { basename, join } from "node:path";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -67,7 +69,7 @@ function fixture() {
     expect(interrupted).toBe(true);
     expect(check).toThrow();
   }
-  return { root, from, old, file, read, data, check, run, cut, recover };
+  return { root, from, old, file, read, data, check, run, cut, recover, args };
 }
 
 for (const boundary of ["record1", "record2", "manifest", "record3", "publish", "current.json", "journal.json", "archive", "import-result.json"]) {
@@ -163,6 +165,35 @@ test("torn first write never authorizes cleaning a workspace", () => {
   expect(f.recover).toThrow();
   expect(existsSync(f.file("update-work"))).toBe(true);
 });
+
+test.each(["transient", "persistent"])("migration refusal survives %s workspace access denial", kind => {
+  const f = fixture();
+  const db = new Database(join(f.from, "profiles.sqlite"));
+  db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
+  db.close();
+  f.args[3] = legacy;
+  // CreateProcessW refuses this non-executable. No test hooks in the helper.
+  writeFileSync(f.file("aliasmode-cli.exe"), "invalid image");
+  const { atomicWrite, plain } = fs;
+  let failed = false, checks = 0;
+  fs.atomicWrite = (path, bytes) => {
+    atomicWrite(path, bytes);
+    if (path === f.file("import.block") && String(bytes).includes("CANDIDATE_FAILED")) failed = true;
+  };
+  fs.plain = (path, dir) => {
+    if (failed && path === f.file("update-work") && (++checks === 1 || kind === "persistent")) {
+      throw Object.assign(new Error("locked"), { code: "EACCES" });
+    }
+    return plain(path, dir);
+  };
+  try { expect(f.run).toThrow(expect.objectContaining({ code: "CANDIDATE_FAILED" })); }
+  finally { Object.assign(fs, { atomicWrite, plain }); }
+  expect(checks).toBeGreaterThan(1);
+  expect(existsSync(f.file("update-work"))).toBe(kind === "persistent");
+  expect(f.recover()).toBe(kind === "persistent" ? "restored" : "idle");
+  expect(JSON.parse(f.read("import-result.json"))).toMatchObject({ outcome: "restored", reason: "CANDIDATE_FAILED" });
+  expect(f.check().data).toBe(f.data);
+}, 15000);
 
 test("keyless idle cleanup never promotes temporary bytes or processes an update", () => {
   const f = fixture();
