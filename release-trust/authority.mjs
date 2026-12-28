@@ -177,12 +177,17 @@ export function policy(raw, pin) {
     check(['private','public'].includes(p.previous.visibility) && digest(p.previous.policySha256) &&
       typeof p.previous.revoked === 'boolean' && digest(p.previous.filesSha256) && digest(p.baselineSha256),'Неверный предшественник');
   } else check(p.baselineSha256 === null, 'Неверное начало истории');
-  check(Array.isArray(p.roots) && p.roots.length === launchers.size &&
-    new Set(p.roots.map(r => r.sha256)).size === launchers.size, 'Нет независимых хэшей загрузчиков');
+  check(Array.isArray(p.roots) && p.roots.length === launchers.size, 'Неполный набор загрузчиков');
+  const rootHashes = new Map();
   for (const [i,path] of [...launchers.keys()].entries()) {
     const row = p.roots[i];
     exact(row,'path sha256');
     check(row.path === path && digest(row.sha256),'Неверное закрепление загрузчика');
+    // The managed build copies portable-console.exe to both console entry points.
+    const first = rootHashes.get(row.sha256);
+    check(!first || (first === 'aliasmode-cli.exe' && path === 'aliasmode-mcp.exe'),
+      'Недопустимое совпадение хэшей загрузчиков');
+    rootHashes.set(row.sha256,path);
   }
   exact(p.keys, roles);
   const keys = Object.fromEntries(Object.entries(p.keys).map(([role,encoded]) => [role,publicIdentity(encoded)]));

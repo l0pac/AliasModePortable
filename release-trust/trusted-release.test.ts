@@ -95,8 +95,10 @@ test('isolated offline CLI, real packer and client verification with disposable 
       }
       for (const root of input.roots) {
         // Only a test model of the external laboratory's results. Never execute these images.
+        // Case 2 also tests independent byte tampering at both identical console copies.
+        const source = i === 2 && root.path === 'aliasmode-mcp.exe' ? 'aliasmode-cli.exe' : root.path;
         const exe = syntheticPeX64({ subsystem: root.path === 'AliasModePortable.exe' ? 2 : 3,
-          extraPayload: root.path === 'AliasModeUpdate.exe' ? bytes(input.client) : bytes([root.path,i]) });
+          extraPayload: root.path === 'AliasModeUpdate.exe' ? bytes(input.client) : bytes([source,i]) });
         exe.writeUInt32LE(0x1000,0x80+24+16);
         exe.writeUInt32LE(0x60000020,0x80+24+240+36);
         put(join(src.root,root.path),exe);

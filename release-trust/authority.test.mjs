@@ -95,7 +95,32 @@ test('verify actual import parents and every Git object through fork-only and im
   assert.throws(verify,/Git/);
 });
 
-test('reject reused root hashes, missing trust and noncanonical or cross-role backups', () => {
+test('only CLI and MCP may share portable-console bytes, with both paths still required', () => {
+  const {input,load} = fixture();
+  const rows = input.roots;
+  for (const [i,a] of rows.entries()) {
+    for (const b of rows.slice(i+1)) {
+      const original = b.sha256;
+      b.sha256 = a.sha256;
+      if (a.path === 'aliasmode-cli.exe' && b.path === 'aliasmode-mcp.exe') {
+        assert.deepEqual(load().roots,rows);
+      } else assert.throws(load,/совпадение/);
+      b.sha256 = original;
+    }
+  }
+  rows[3].sha256 = rows[2].sha256;
+  for (const [i,other] of [[2,3],[3,2]]) {
+    input.roots = rows.filter((_,index) => index !== i);
+    assert.throws(load);
+    input.roots = rows.map((row,index) => index === i ? rows[other] : row);
+    assert.throws(load);
+  }
+  input.roots = rows;
+  rows[0].sha256 = rows[2].sha256;
+  assert.throws(load,/совпадение/);
+});
+
+test('reject duplicate root names, missing trust and noncanonical or cross-role backups', () => {
   const {input,load} = fixture();
   const rows = input.roots;
   input.roots = [rows[0],...rows.slice(0,3)];
