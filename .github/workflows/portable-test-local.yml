@@ -28,15 +28,47 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.2.21
+      - name: Install and verify official baseline Bun
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setupBun = (Get-Command bun -ErrorAction Stop).Source
+          $setupVersion = (& $setupBun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $setupVersion -cne "1.2.21") { throw "setup Bun is not 1.2.21" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline.zip"
+          $root = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline"
+          curl.exe -fsSL --max-time 300 "https://github.com/oven-sh/bun/releases/download/bun-v1.2.21/bun-windows-x64-baseline.zip" -o $zip
+          if ($LASTEXITCODE -ne 0) { throw "official baseline Bun download failed" }
+          $expectedSha = "23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be"
+          $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -cne $expectedSha) { throw "official baseline Bun archive SHA-256 mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $candidates = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter "bun.exe")
+          if ($candidates.Count -ne 1) { throw "official baseline Bun archive must contain exactly one bun.exe" }
+          $baselineBun = $candidates[0].FullName
+          $baselineVersion = (& $baselineBun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $baselineVersion -cne "1.2.21") { throw "official baseline Bun version is incorrect" }
+          $baselineDirectory = Split-Path -Parent $baselineBun
+          "$baselineDirectory" | Add-Content $env:GITHUB_PATH
+          "ALIASMODE_BUN_BASELINE_PATH=$baselineBun" | Add-Content $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.89.0"
       - name: Verify event commit and prepare dependencies
         shell: pwsh
         run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
+          $bunVersion = (& $bun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
+          $rustcIdentity = ((& rustc -Vv) -join "`n").Trim()
+          if ($LASTEXITCODE -ne 0 -or $rustcIdentity -notmatch '^rustc 1\.89\.0') { throw "rustc identity is not 1.89.0" }
+          $activeToolchain = (& rustup show active-toolchain).Trim()
+          if ($LASTEXITCODE -ne 0 -or $activeToolchain -notmatch '^1\.89(?:\.0)?-') { throw "active Rust toolchain is not 1.89.0" }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA
           if ($LASTEXITCODE) { throw 'Unexpected checkout' }
-          bun install --frozen-lockfile
+          & $bun install --frozen-lockfile
           if ($LASTEXITCODE) { throw 'Dependency install failed' }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA
           if ($LASTEXITCODE) { throw 'Install changed source' }
@@ -46,17 +78,28 @@ jobs:
           if ($LASTEXITCODE) { throw 'Firefox download failed' }
           "ALIASMODE_FIREFOX_ARCHIVE=$archive" | Add-Content $env:GITHUB_ENV
       - name: Check packaging with synthetic files
-        run: bun test ./scripts/package-managed.integration.ts
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
+          $bunVersion = (& $bun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
+          & $bun test ./scripts/package-managed.integration.ts
+          if ($LASTEXITCODE) { throw 'Packaging test failed' }
       - name: Build, extract and verify the clean managed package
         id: package
         shell: pwsh
         run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
+          $bunVersion = (& $bun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
           $name = "AliasModePortable-x64-$($env:GITHUB_SHA.Substring(0,12))"
-          bun run portable:build --managed --debug --record-tree --output-name $name
+          & $bun run portable:build --managed --debug --record-tree --output-name $name
           if ($LASTEXITCODE) { throw 'Build failed' }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
           if ($LASTEXITCODE) { throw 'Build changed source' }
-          bun scripts/package-managed.ts $name $env:GITHUB_SHA
+          & $bun scripts/package-managed.ts $name $env:GITHUB_SHA
           if ($LASTEXITCODE) { throw 'Invalid package' }
           $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ((Get-Content "dist/$name.zip.sha256" -Raw).Trim() -cne "$hash  $name.zip") { throw 'ZIP hash mismatch' }
