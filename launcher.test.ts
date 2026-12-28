@@ -6401,7 +6401,12 @@ test("Chromium 155 beta is refused on unsupported hosts before any download", as
 test("on a computer that draws in software, AliasMode Chromium shows the host's renderer, no noise, and the profile's text bucket", async () => {
   const launch = async (hostPlatform: NodeJS.Platform, platformOs: string, software: boolean | undefined) => {
     const store = new ProfileStore(":memory:");
-    const profile = buildNewProfile({ chromiumRuntime: "aliasmode", platformOs }, () => false);
+    const profile = buildNewProfile(
+      { chromiumRuntime: "aliasmode", platformOs },
+      () => false,
+      () => 0x13572468,
+      "unrecognized-test-vendor",
+    );
     store.upsertProfile(profile);
     const f = fleet();
     const spawned: Array<{ args: string[]; env?: Record<string, string> }> = [];
