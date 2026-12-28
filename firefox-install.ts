@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { browserEnvText, sha256File, windowsSystemTool } from "./browser-install.ts";
 import { systemProxyFetch } from "./system-proxy.ts";
+import { physicalPath } from "./portable/layout.ts";
 
 export interface FirefoxRuntimeBuild {
   platform: NodeJS.Platform;
@@ -105,6 +106,7 @@ export async function installFirefox(
   const platform = options.platform ?? process.platform;
   const build = firefoxBuildForHost(platform, options.arch ?? process.arch, dependencies.builds);
   const cwd = resolve(options.cwd ?? process.cwd());
+  mkdirSync(cwd, { recursive: true });
   const cache = join(cwd, "browser");
   const installedRoot = join(cache, `firefox-${platform}-${build.arch}-${build.archiveSha256.slice(0, 16)}`);
   const installedExecutable = join(installedRoot, build.executablePath);
@@ -158,4 +160,14 @@ export async function installFirefox(
   } finally {
     downloaded?.cleanup();
   }
+}
+
+/** Firefox installation path used by slim managed builds. */
+export function installPortableFirefox(
+  root: string,
+  dependencies: Parameters<typeof installFirefox>[1] = {},
+): Promise<{ path: string; sha256: string }> {
+  mkdirSync(root, { recursive: true });
+  physicalPath(resolve(root), true);
+  return installFirefox({ cwd: root, writeEnv: false, reuseInstalled: true }, dependencies);
 }

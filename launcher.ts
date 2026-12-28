@@ -67,7 +67,7 @@ import {
   type FirefoxFontPack,
 } from "./firefox-fonts.ts";
 import { renameWhenUnlocked, sha256FileCached, windowsSystemTool } from "./browser-install.ts";
-import { installFirefox } from "./firefox-install.ts";
+import { installPortableFirefox } from "./firefox-install.ts";
 import { chromiumTextBucketArgs, firefoxTextBucketPrefs, textBucket, writeTextBucketFontconfig } from "./real-variation.ts";
 import type { EngineKind } from "./software-host.ts";
 import { slimPortableBuild } from "./paths.ts";
@@ -1075,7 +1075,7 @@ export class Launcher {
     this.firefoxBinaryPath = opts.firefoxBinaryPath ?? process.env.ALIASMODE_FIREFOX_BINARY_PATH ?? "";
     this.expectedFirefoxBinarySha256 = (opts.expectedFirefoxBinarySha256 ?? process.env.ALIASMODE_FIREFOX_BINARY_SHA256 ?? "").trim().toLowerCase();
     this.portableSlim = slimPortableBuild || opts.portableSlim === true;
-    this.ensurePortableFirefoxFn = opts.ensurePortableFirefox ?? ((root) => installFirefox({ cwd: root, writeEnv: false }));
+    this.ensurePortableFirefoxFn = opts.ensurePortableFirefox ?? installPortableFirefox;
     this.firefoxRuntime = opts.firefoxRuntime ?? {
       reserve: reserveFirefoxOwner, start: startFirefoxOwner, call: callFirefoxOwner, close: closeFirefoxOwner,
     };

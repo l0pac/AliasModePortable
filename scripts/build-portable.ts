@@ -95,6 +95,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     }
     await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
       trustJson: trust.trustJson,
+      slim,
     });
     stageNotices(app, process.argv.includes("--offline"), slim);
   } else copy(join(repo, "portable", marker), join(stage, marker));

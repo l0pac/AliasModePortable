@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { browserEnvText } from "./browser-install.ts";
-import { firefoxBuildForHost, firefoxReleaseArchiveUrl, installFirefox, type FirefoxRuntimeBuild } from "./firefox-install.ts";
+import { firefoxBuildForHost, firefoxReleaseArchiveUrl, installFirefox, installPortableFirefox, type FirefoxRuntimeBuild } from "./firefox-install.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -185,24 +185,29 @@ test("Firefox setup rejects an unapproved archive before extraction or config ch
   expect(readFileSync(join(f.cwd, ".env"), "utf8")).toBe(original);
 });
 
-test("slim Firefox install uses a local approved archive and reuses its verified portable cache", async () => {
+test("slim Firefox uses its production installer path, local transport, SHA check, and moved cache", async () => {
   const f = fixture("win32");
   let extracts = 0;
   const dependencies = {
     builds: [f.build],
+    fetch: async () => new Response(readFileSync(f.archive)),
     extract: async (archive: string, destination: string, platform: NodeJS.Platform) => {
       extracts++;
       await f.extract(archive, destination);
     },
   };
-  const options = { archive: f.archive, cwd: f.cwd, platform: "win32" as const, arch: f.build.arch, writeEnv: false, reuseInstalled: true };
-  const first = await installFirefox(options, dependencies);
-  const second = await installFirefox({ ...options, archive: undefined }, {
+  const runtimeRoot = join(f.cwd, "data", "runtimes");
+  const first = await installPortableFirefox(runtimeRoot, dependencies);
+  const relocated = f.cwd + "-moved";
+  renameSync(f.cwd, relocated);
+  roots.push(relocated);
+  const second = await installPortableFirefox(join(relocated, "data", "runtimes"), {
     ...dependencies, fetch: async () => { throw new Error("offline cache must not fetch"); },
   });
-  expect(second).toEqual(first);
+  expect(second.sha256).toBe(first.sha256);
+  expect(second.path.startsWith(join(relocated, "data", "runtimes"))).toBe(true);
   expect(extracts).toBe(1);
-  expect(readFileSync(first.path, "utf8")).toBe("approved executable");
+  expect(readFileSync(second.path, "utf8")).toBe("approved executable");
 });
 
 test("Firefox setup removes only its failed extraction and preserves prior configuration", async () => {

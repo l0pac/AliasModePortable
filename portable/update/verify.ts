@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, writeSync } from "node:fs";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { marker as portableMarkerName } from "../layout.ts";
+import { slimPortableBuild } from "../../paths.ts";
 import { journal as expectedIdleJournal, pendingWrites, importPending } from "../managed-contract.ts";
 import managedMarker from "../managed-marker.json";
 import { readOrigin } from "./origin.ts";
@@ -199,7 +200,7 @@ export function inspectInstalledManagedRoot(
 // Pair-level checks shared by idle admission and import recovery. Callers must
 // independently validate their exact root marker, pointer and journal state.
 export function inspectManagedPair(root: string, activeKey: string, trust?: ValidatedTrustConfig,
-  host: HostFs = windowsHostFs): InstalledManagedState {
+  host: HostFs = windowsHostFs, slimBuild = slimPortableBuild): InstalledManagedState {
   requireUpdate(/^[a-f0-9]{32}$/.test(activeKey), "INVALID_INSTALLED_ROOT", "Invalid set key");
   for (const lockName of ["gate.lock", "session.lock", "access.lock"]) {
     host.plain(join(root, lockName), false);
@@ -218,14 +219,14 @@ export function inspectManagedPair(root: string, activeKey: string, trust?: Vali
   host.plain(app, true);
   host.plain(data, true);
 
-  for (const subDir of ["firefox", "playwright", "playwright/node", "playwright/agent"]) {
+  for (const subDir of ["playwright", "playwright/node", "playwright/agent"]) {
     host.plain(join(app, subDir), true);
   }
+  if (!slimBuild) host.plain(join(app, "firefox"), true);
   for (const reqFile of [
     "aliasmode.exe",
     "aliasmode-mcp.exe",
     "aliasmode-sidecar.exe",
-    "firefox/aliasmode.exe",
     "playwright/node/node.exe",
     "playwright/agent/mcp-host.mjs",
     "playwright/agent/managed-host.mjs",
@@ -233,6 +234,7 @@ export function inspectManagedPair(root: string, activeKey: string, trust?: Vali
   ]) {
     host.plain(join(app, reqFile), false);
   }
+  if (!slimBuild) host.plain(join(app, "firefox/aliasmode.exe"), false);
 
   const desktopPe = inspectPeFileOnDisk(join(app, "aliasmode.exe"), {
     isDll: false,
