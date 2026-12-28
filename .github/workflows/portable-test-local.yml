@@ -1,5 +1,8 @@
 name: Portable test-local Windows x64
 on:
+  push:
+    branches:
+      - feat/portable-launcher
   workflow_call:
 
 permissions:

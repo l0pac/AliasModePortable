@@ -4,7 +4,9 @@
 
 ## Тестовый ZIP без ключей
 
-В Actions откройте **Client CI**, выберите ветку `feat/portable-launcher`, включите `portable_test_zip` и запустите workflow вручную (эквивалент: `gh workflow run ci.yml --ref feat/portable-launcher -f portable_test_zip=true`). Скачайте ZIP из **Artifacts** и сравните `Get-FileHash .\имя.zip -Algorithm SHA256` со значением в **Summary**. Срок хранения - 7 дней. Канал `test-local` не получает подписанные обновления.
+Каждый push в `feat/portable-launcher` автоматически запускает workflow **Portable test-local Windows x64**. После успешной сборки скачайте ZIP из **Artifacts** и сравните `Get-FileHash .\имя.zip -Algorithm SHA256` со значением в **Summary**. Срок хранения - 7 дней. Канал `test-local` не получает подписанные обновления.
+
+Для ручного запуска сохранён workflow **Client CI**: выберите ветку `feat/portable-launcher`, включите `portable_test_zip` и запустите (эквивалент: `gh workflow run ci.yml --ref feat/portable-launcher -f portable_test_zip=true`). Workflow сборки также доступен для вызова из других workflow через `workflow_call`.
 
 Распакуйте ZIP один раз в новую пустую папку на NTFS, например `C:\AMTest`. Запустите корневой `AliasModePortable.exe`. Используйте только вымышленный профиль. Не смешивайте файлы с другой установкой.
 
