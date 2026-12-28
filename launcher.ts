@@ -67,8 +67,10 @@ import {
   type FirefoxFontPack,
 } from "./firefox-fonts.ts";
 import { renameWhenUnlocked, sha256FileCached, windowsSystemTool } from "./browser-install.ts";
+import { installFirefox } from "./firefox-install.ts";
 import { chromiumTextBucketArgs, firefoxTextBucketPrefs, textBucket, writeTextBucketFontconfig } from "./real-variation.ts";
 import type { EngineKind } from "./software-host.ts";
+import { slimPortableBuild } from "./paths.ts";
 import {
   ALIASMODE_CHROMIUM_EXECUTABLE_SHA256,
   ALIASMODE_CHROMIUM_HOST_SCALE,
@@ -551,6 +553,10 @@ export interface LauncherOptions {
   expectedBinarySha256?: string;
   firefoxBinaryPath?: string;
   expectedFirefoxBinarySha256?: string;
+  /** Approved Firefox installer used by a slim managed package on first Firefox open. */
+  ensurePortableFirefox?: (root: string) => Promise<{ path: string; sha256: string }>;
+  /** Compile-time slim-mode policy injection for unit tests. */
+  portableSlim?: boolean;
   /** Install root for the downloaded Chromium 155 beta. Defaults beside dataRoot. */
   chromiumRuntimeRoot?: string;
   /** Injectable Chromium 155 installer for tests. Returns chrome.exe. */
@@ -942,6 +948,9 @@ export class Launcher {
   private expectedBinarySha256: string;
   private firefoxBinaryPath: string;
   private expectedFirefoxBinarySha256: string;
+  private ensurePortableFirefoxFn: (root: string) => Promise<{ path: string; sha256: string }>;
+  private portableSlim: boolean;
+  private portableFirefoxInstall?: Promise<{ path: string; sha256: string }>;
   private chromiumRuntimeRoot: string;
   private ensureAliasmodeChromiumFn: (root: string) => Promise<string>;
   private ensureDownloadedCloakBrowserFn: (root: string) => Promise<string>;
@@ -1065,6 +1074,8 @@ export class Launcher {
     ).trim().toLowerCase();
     this.firefoxBinaryPath = opts.firefoxBinaryPath ?? process.env.ALIASMODE_FIREFOX_BINARY_PATH ?? "";
     this.expectedFirefoxBinarySha256 = (opts.expectedFirefoxBinarySha256 ?? process.env.ALIASMODE_FIREFOX_BINARY_SHA256 ?? "").trim().toLowerCase();
+    this.portableSlim = slimPortableBuild || opts.portableSlim === true;
+    this.ensurePortableFirefoxFn = opts.ensurePortableFirefox ?? ((root) => installFirefox({ cwd: root, writeEnv: false }));
     this.firefoxRuntime = opts.firefoxRuntime ?? {
       reserve: reserveFirefoxOwner, start: startFirefoxOwner, call: callFirefoxOwner, close: closeFirefoxOwner,
     };
@@ -1238,6 +1249,8 @@ export class Launcher {
    * opening a profile still tries it.
    */
   prefetchBrowserRuntimes(profiles: readonly Profile[]): void {
+    // Slim packages fetch browser engines only inside the explicit profile-open path.
+    if (this.portableSlim) return;
     this.prefetchFirefoxFontPacks(profiles);
     if (!this.runtimesPruned) {
       this.runtimesPruned = true;
@@ -1308,6 +1321,18 @@ export class Launcher {
 
   /** Hash and canonicalize the exact executable before every fresh generation. */
   private async verifyConfiguredBinary(forceHash = false, engine: BinaryKind = "chromium"): Promise<{ path: string; sha256: string }> {
+    if (engine === "firefox" && this.portableSlim) {
+      try {
+        this.portableFirefoxInstall ??= this.ensurePortableFirefoxFn(this.chromiumRuntimeRoot);
+        const installed = await this.portableFirefoxInstall;
+        this.firefoxBinaryPath = installed.path;
+        this.expectedFirefoxBinarySha256 = installed.sha256;
+      } catch (error) {
+        this.portableFirefoxInstall = undefined;
+        this.log(`AliasMode Firefox install failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new BrowserLaunchError("preflight", "firefox_setup");
+      }
+    }
     const expected = this.approvedBinarySha256(engine);
     let binaryPath = engine === "firefox" ? this.firefoxBinaryPath : this.binaryPath;
     if (engine === "aliasmode") {

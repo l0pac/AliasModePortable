@@ -13,6 +13,7 @@ import { stageNotices } from "./portable-notices.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const managed = process.argv.includes("--managed");
+const slim = process.argv.includes("--slim");
 const resources = join(repo, "src-tauri", "resources");
 
 // Offline use of an already prepared workspace. Verify the pinned archive,
@@ -58,7 +59,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
   }
   const copy = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe"]) copy(join(target, file), join(app, file));
-  copy(join(resources, "firefox"), join(app, "firefox"));
+  if (!slim) copy(join(resources, "firefox"), join(app, "firefox"));
   const runtime = join(app, "playwright");
   copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
   stageAgentRuntime(repo, runtime);
@@ -70,6 +71,11 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     const guard = await Bun.build({
       entrypoints: [join(repo, "portable", "managed-host.ts")],
       target: "node", outdir: agent, naming: "managed-host.mjs",
+      define: {
+        ALIASMODE_PORTABLE_BUILD: "true",
+        ALIASMODE_MANAGED_BUILD: "true",
+        ALIASMODE_PORTABLE_SLIM: slim ? "true" : "false",
+      },
     });
     if (!guard.success) throw new AggregateError(guard.logs, "Cannot build managed MCP admission");
   }
@@ -78,7 +84,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     : 'const ALIASMODE_PACKAGED_DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "aliasmode.exe");';
   writeFileSync(host, binding + "\n" + readFileSync(host, "utf8"));
   // Compile separately so a subsequent installer build cannot pick up a portable sidecar.
-  await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, managed ? "managed" : true);
+  await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, slim ? "managed-slim" : managed ? "managed" : true);
   for (const file of ["LICENSE", "NOTICE", "firefox-data/LICENSE", "web/fonts/Inter-LICENSE.txt"]) {
     copy(join(repo, file), join(stage, file));
   }
@@ -104,6 +110,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
 
 if (import.meta.main) {
   if (Bun.version !== "1.2.21") throw new Error("Portable builds require Bun 1.2.21 (MCP compatibility).");
+  if (slim && !managed) throw new Error("--slim requires --managed");
   const profile = process.argv.includes("--debug") ? "debug" : "release";
   const index = process.argv.indexOf("--output-name");
   const name = index < 0 ? (managed ? "AliasModePortable-managed-" : "AliasModePortable-") + profile : process.argv[index + 1];
@@ -125,7 +132,7 @@ if (import.meta.main) {
   process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = firefoxSha256;
   if (process.argv.includes("--offline")) checkCachedInputs();
   else await prepareWindowsBundle();
-  const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", managed ? "managed-portable" : "portable",
+  const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", slim ? "managed-portable-slim" : managed ? "managed-portable" : "portable",
     ...(managed ? ["--example", "managed_host"] : []),
     ...(process.argv.includes("--offline") ? ["--offline"] : []),
     "--manifest-path", "src-tauri/Cargo.toml", "--target-dir", "src-tauri/target",

@@ -122,6 +122,26 @@ pub fn verify_firefox_resource(resource_dir: &Path) -> Result<FirefoxRuntime, St
     Ok(FirefoxRuntime { executable, sha256 })
 }
 
+/// A slim portable build supplies the same pinned runtime metadata, but installs the
+/// executable into portable data only when a Firefox profile is first opened.
+#[cfg(feature = "managed-portable-slim")]
+pub fn deferred_firefox_runtime(data_dir: &Path) -> Result<FirefoxRuntime, String> {
+    let metadata = embedded_metadata()?;
+    if metadata.firefox.version != FIREFOX_VERSION
+        || !is_sha256(&metadata.firefox.sha256)
+        || !is_sha256(&metadata.firefox.archive_sha256)
+        || Path::new(&metadata.firefox.executable)
+            .file_name()
+            .is_none_or(|name| name != FIREFOX_EXECUTABLE_NAME)
+    {
+        return Err("packaged AliasMode Firefox metadata is not approved".to_owned());
+    }
+    Ok(FirefoxRuntime {
+        executable: data_dir.join("runtimes").join("browser").join("firefox-pending").join(&metadata.firefox.executable),
+        sha256: metadata.firefox.sha256,
+    })
+}
+
 fn is_sha256(value: &str) -> bool {
     value.len() == 64
         && value

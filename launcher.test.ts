@@ -6259,6 +6259,57 @@ test("prefetch downloads each runtime and font pack that saved profiles need, an
   store.close();
 });
 
+test("slim portable defers Firefox installation until its first open request", async () => {
+  const store = new ProfileStore(":memory:");
+  const root = join(tmpdir(), `aliasmode-slim-lazy-${crypto.randomUUID()}`);
+  mkdirSync(root, { recursive: true });
+  const binary = join(root, "approved-aliasmode.exe");
+  writeFileSync(binary, "synthetic approved engine");
+  let installs = 0;
+  try {
+    const launcher = new Launcher({
+      store, binaryPath: "", dataRoot: join(root, "profiles"), chromiumRuntimeRoot: root,
+      hostPlatform: "win32", hostArch: "x64", unsafeDisableIdentityGates: true,
+      portableSlim: true,
+      ensurePortableFirefox: async () => { installs++; return { path: binary, sha256: "0".repeat(64) }; },
+      spawn: () => { throw new Error("must not spawn in preflight test"); },
+    });
+    const firefox = buildNewProfile({ engine: "firefox" }, () => false);
+    launcher.prefetchBrowserRuntimes([firefox]);
+    expect(installs).toBe(0);
+    await (launcher as unknown as { verifyConfiguredBinary(forceHash?: boolean, engine?: "firefox"): Promise<unknown> })
+      .verifyConfiguredBinary(false, "firefox");
+    expect(installs).toBe(1);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an external slim environment variable cannot change a full build's prefetch policy", () => {
+  const prior = process.env.ALIASMODE_PORTABLE_SLIM;
+  process.env.ALIASMODE_PORTABLE_SLIM = "1";
+  const store = new ProfileStore(":memory:");
+  const root = join(tmpdir(), `aliasmode-slim-env-${crypto.randomUUID()}`);
+  mkdirSync(root, { recursive: true });
+  const packs: string[] = [];
+  try {
+    const launcher = new ProductionLauncher({
+      store, binaryPath: "", dataRoot: join(root, "profiles"), chromiumRuntimeRoot: root,
+      hostPlatform: "win32", hostArch: "x64",
+      ensureFirefoxFontPack: async (_root, pack) => { packs.push(pack.os); return root; },
+      spawn: () => { throw new Error("must not spawn"); },
+    });
+    launcher.prefetchBrowserRuntimes([buildNewProfile({ engine: "firefox", platformOs: "macos" }, () => false)]);
+    expect(packs).toEqual(["macos"]);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+    if (prior === undefined) delete process.env.ALIASMODE_PORTABLE_SLIM;
+    else process.env.ALIASMODE_PORTABLE_SLIM = prior;
+  }
+});
+
 test("a Linux computer that blocks the Chrome sandbox gets a public preflight error before any download", async () => {
   const store = new ProfileStore(":memory:");
   const beta = buildNewProfile({ chromiumRuntime: "aliasmode" }, () => false);

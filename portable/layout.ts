@@ -2,6 +2,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import manifest from "./aliasmode-portable.json";
+import { slimPortableBuild } from "../paths.ts";
 
 export const marker = "aliasmode-portable.json";
 // Portable builds verify this same pinned executable before packaging.
@@ -77,7 +78,9 @@ export function portableLayout(executable: string, args: readonly string[], pair
     ALIASMODE_STORAGE_WARNING: "",
     ALIASMODE_RUNTIME_DESCRIPTOR: join(data, "agent-runtime.json"),
     ALIASMODE_DESKTOP_EXE: join(app, "aliasmode.exe"),
-    ALIASMODE_FIREFOX_BINARY_PATH: join(app, "firefox", "aliasmode.exe"),
+    ALIASMODE_FIREFOX_BINARY_PATH: slimPortableBuild
+      ? join(data, "runtimes", "browser", "firefox-pending", "aliasmode.exe")
+      : join(app, "firefox", "aliasmode.exe"),
     ALIASMODE_FIREFOX_BINARY_SHA256: firefoxSha256,
     ALIASMODE_PLAYWRIGHT_RUNTIME: join(app, "playwright"),
     TEMP: join(data, "tmp"), TMP: join(data, "tmp"), TMPDIR: join(data, "tmp"),

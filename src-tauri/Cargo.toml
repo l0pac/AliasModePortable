@@ -12,6 +12,7 @@ default-run = "aliasmode"
 # Fork-only distribution. Installed builds retain the original layout.
 portable = []
 managed-portable = ["portable"]
+managed-portable-slim = ["managed-portable"]
 
 # Explicit build target for the packaged Node host only.
 [[example]]

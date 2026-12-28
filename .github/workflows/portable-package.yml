@@ -1,6 +1,12 @@
 name: Build portable Windows test ZIP
 on:
   workflow_call:
+    inputs:
+      slim:
+        description: Omit Firefox and defer pinned browser downloads until the first profile open
+        required: false
+        default: true
+        type: boolean
     outputs:
       artifact_id:
         value: ${{ jobs.package.outputs.artifact_id }}
@@ -100,11 +106,15 @@ jobs:
           $bunVersion = (& $bun --version).Trim()
           if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
           $name = "AliasModePortable-x64-$($env:GITHUB_SHA.Substring(0,12))"
-          & $bun run portable:build --managed --debug --record-tree --output-name $name
+          $args = @('--managed', '--debug', '--record-tree', '--output-name', $name)
+          if ('${{ inputs.slim }}' -ne 'false') { $args += '--slim' }
+          & $bun run portable:build @args
           if ($LASTEXITCODE) { throw 'Build failed' }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
           if ($LASTEXITCODE) { throw 'Build changed source' }
-          & $bun scripts/package-managed.ts $name $env:GITHUB_SHA
+          $packageArgs = @($name, $env:GITHUB_SHA)
+          if ('${{ inputs.slim }}' -ne 'false') { $packageArgs += '--slim' }
+          & $bun scripts/package-managed.ts @packageArgs
           if ($LASTEXITCODE) { throw 'Invalid package' }
           $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ((Get-Content "dist/$name.zip.sha256" -Raw).Trim() -cne "$hash  $name.zip") { throw 'ZIP hash mismatch' }

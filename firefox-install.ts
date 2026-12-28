@@ -95,7 +95,7 @@ async function extractFirefoxArchive(archive: string, destination: string, platf
 }
 
 export async function installFirefox(
-  options: { archive?: string; cwd?: string; platform?: NodeJS.Platform; arch?: string; writeEnv?: boolean },
+  options: { archive?: string; cwd?: string; platform?: NodeJS.Platform; arch?: string; writeEnv?: boolean; reuseInstalled?: boolean },
   dependencies: {
     builds?: readonly FirefoxRuntimeBuild[];
     extract?: (archive: string, destination: string, platform: NodeJS.Platform) => Promise<void>;
@@ -105,6 +105,15 @@ export async function installFirefox(
   const platform = options.platform ?? process.platform;
   const build = firefoxBuildForHost(platform, options.arch ?? process.arch, dependencies.builds);
   const cwd = resolve(options.cwd ?? process.cwd());
+  const cache = join(cwd, "browser");
+  const installedRoot = join(cache, `firefox-${platform}-${build.arch}-${build.archiveSha256.slice(0, 16)}`);
+  const installedExecutable = join(installedRoot, build.executablePath);
+  if (options.reuseInstalled && existsSync(installedRoot)) {
+    if (!existsSync(installedExecutable)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
+    const sha256 = await sha256File(installedExecutable);
+    if (sha256 !== build.executableSha256) throw new Error("Cached AliasMode Firefox executable does not match its approved SHA-256");
+    return { path: installedExecutable, sha256 };
+  }
   const downloaded = options.archive
     ? undefined
     : await downloadFirefoxArchive(build, cwd, dependencies.fetch ?? systemProxyFetch);
@@ -113,7 +122,6 @@ export async function installFirefox(
     if (await sha256File(archive) !== build.archiveSha256) {
       throw new Error("AliasMode Firefox archive does not match the approved host build SHA-256");
     }
-    const cache = join(cwd, "browser");
     mkdirSync(cache, { recursive: true });
     // A new directory leaves any previously installed, running browser untouched.
     const root = mkdtempSync(join(cache, `firefox-${platform}-${build.arch}-`));
@@ -123,6 +131,19 @@ export async function installFirefox(
       const sha256 = await sha256File(path);
       if (sha256 !== build.executableSha256) throw new Error("AliasMode Firefox executable does not match its approved SHA-256");
       if (platform !== "win32") accessSync(path, constants.X_OK);
+      if (options.reuseInstalled) {
+        if (existsSync(installedRoot)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
+        const { renameSync } = await import("node:fs");
+        renameSync(root, installedRoot);
+        const installedPath = join(installedRoot, build.executablePath);
+        if (options.writeEnv !== false) {
+          const envPath = join(cwd, ".env");
+          const current = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+          const newline = current.includes("\r\n") || platform === "win32" ? "\r\n" : "\n";
+          writeFileSync(envPath, browserEnvText(current, installedPath, sha256, newline, "ALIASMODE_FIREFOX"), "utf8");
+        }
+        return { path: installedPath, sha256 };
+      }
       if (options.writeEnv !== false) {
         const envPath = join(cwd, ".env");
         const current = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";

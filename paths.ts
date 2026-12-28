@@ -3,8 +3,10 @@ import { resolve } from "node:path";
 // Portable fork: compiled paths are pinned by sidecar-entry, independent of cwd.
 declare const ALIASMODE_PORTABLE_BUILD: boolean;
 declare const ALIASMODE_MANAGED_BUILD: boolean;
+declare const ALIASMODE_PORTABLE_SLIM: boolean;
 export const portableBuild = typeof ALIASMODE_PORTABLE_BUILD !== "undefined" && ALIASMODE_PORTABLE_BUILD;
 export const managedBuild = portableBuild && typeof ALIASMODE_MANAGED_BUILD !== "undefined" && ALIASMODE_MANAGED_BUILD;
+export const slimPortableBuild = managedBuild && typeof ALIASMODE_PORTABLE_SLIM !== "undefined" && ALIASMODE_PORTABLE_SLIM;
 export const defaultAutomationPort = portableBuild ? 50401 : 50400;
 
 export interface StatePaths {

@@ -23,7 +23,7 @@ function exact(dir: string, names: string[]) {
 const launchers = ["AliasModePortable.exe", "AliasModeUpdate.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"];
 const locks = ["access.lock", "gate.lock", "session.lock"];
 
-export function checkPackage(root: string, sha: string) {
+export function checkPackage(root: string, sha: string, slim = false) {
   host.physicalPath(root, true);
   exact(root, [...launchers, ...locks, marker, "current.json", "journal.json", "sets", "LICENSE", "NOTICE", "firefox-data", "web"]);
   exact(join(root, "firefox-data"), ["LICENSE"]);
@@ -41,7 +41,11 @@ export function checkPackage(root: string, sha: string) {
   const { app, data, pair } = select(root, join(sets, key, "app"), (path, dir = false) => host.plain(path, dir));
   exact(pair, ["app", "data", originFile]);
   exact(data, []);
-  exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "firefox", "playwright"]);
+  exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "playwright", ...(slim ? [] : ["firefox"])]);
+  if (slim && inventory(app).some(entry => /(^|\/)(firefox|chrome|chromium|cloakbrowser)(\/|$)|\.(?:exe|dll)$/i.test(entry.path) &&
+      /(?:firefox|chrome|chromium|cloakbrowser)/i.test(entry.path))) {
+    throw new Error("Slim package contains a browser engine");
+  }
   const release = host.readSmallFile(join(app, "fork-release.json"), 4096);
   const identity = parseForkReleaseIdentity(release);
   if (identity.channel !== "test-local" || identity.gitRevision !== sha ||
@@ -53,7 +57,8 @@ export function checkPackage(root: string, sha: string) {
   }
   checkNotices(app);
   for (const file of [
-    ...REQUIRED_APP_FILES, "firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja",
+    ...REQUIRED_APP_FILES.filter(file => !slim || !file.startsWith("firefox/")),
+    ...(slim ? [] : ["firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja"]),
     ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",
       "playwright-runner.mjs", "runtime-client.mjs"].map(name => "playwright/agent/" + name),
     ...["playwright", "playwright-core", "ws", "@modelcontextprotocol/sdk", "@playwright/mcp"]
@@ -71,7 +76,7 @@ export function checkPackage(root: string, sha: string) {
   }
 }
 
-export function packageManaged(name: string, sha: string) {
+export function packageManaged(name: string, sha: string, slim = false) {
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(name) || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new Error("Usage: bun scripts/package-managed.ts <dist-directory-name> <full-commit-sha>");
   }
@@ -80,7 +85,7 @@ export function packageManaged(name: string, sha: string) {
   if ([zip, zip + ".sha256", root + ".unpacked"].some(path => host.exists(path))) {
     throw new Error("Use a new output name");
   }
-  checkPackage(root, sha);
+  checkPackage(root, sha, slim);
   const expected = host.readSmallFile(root + ".tree-sha256", 64).toString();
   if (treeHash(root) !== expected) throw new Error("Package changed since assembly");
   const scratch = mkdtempSync(resolve("dist", ".zip-"));
@@ -97,7 +102,7 @@ export function packageManaged(name: string, sha: string) {
       stdout: "inherit", stderr: "inherit",
     });
     if (run.exitCode !== 0) throw new Error("ZIP round trip failed");
-    checkPackage(extracted, sha);
+    checkPackage(extracted, sha, slim);
     if (treeHash(extracted) !== expected) throw new Error("Extracted tree differs from build");
     host.publishDirectory(extracted, root + ".unpacked");
     copyFileSync(archive, zip, constants.COPYFILE_EXCL);
@@ -109,4 +114,4 @@ export function packageManaged(name: string, sha: string) {
   } finally { host.removeStagingTree(scratch); }
 }
 
-if (import.meta.main) packageManaged(process.argv[2] ?? "", process.argv[3] ?? "");
+if (import.meta.main) packageManaged(process.argv[2] ?? "", process.argv[3] ?? "", process.argv.includes("--slim"));

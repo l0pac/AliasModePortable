@@ -173,16 +173,15 @@ fn active(root: &Path) -> io::Result<PathBuf> {
     for name in [GUI, MCP, SIDECAR] {
         single_file(&app.join(name))?;
     }
-    for dir in [
-        "firefox",
-        "playwright",
-        "playwright/node",
-        "playwright/agent",
-    ] {
+    for dir in ["playwright", "playwright/node", "playwright/agent"] {
         plain(&app.join(dir), true)?;
     }
+    #[cfg(not(feature = "managed-portable-slim"))]
+    {
+        plain(&app.join("firefox"), true)?;
+        single_file(&app.join("firefox/aliasmode.exe"))?;
+    }
     for name in [
-        "firefox/aliasmode.exe",
         NODE,
         "playwright/agent/mcp-host.mjs",
         "playwright/agent/managed-host.mjs",

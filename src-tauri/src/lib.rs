@@ -737,6 +737,9 @@ pub fn run() {
             credentials::set_secret_dir(&default_data_dir);
 
             let resource_dir = app.path().resource_dir()?;
+            #[cfg(feature = "managed-portable-slim")]
+            let mut firefox = browser::deferred_firefox_runtime(&data_dir).map_err(boxed)?;
+            #[cfg(not(feature = "managed-portable-slim"))]
             let mut firefox = browser::verify_firefox_resource(&resource_dir).map_err(boxed)?;
             firefox.executable = cli_compatible_windows_path(&firefox.executable);
             let playwright_runtime = cli_compatible_windows_path(

@@ -26,7 +26,7 @@ for (const args of [["--engine", "firefox"], ["--engine", "invalid"]]) {
 }
 
 
-function fixture(platform: "linux" | "darwin" = "linux", writeEnv = true) {
+function fixture(platform: "linux" | "darwin" | "win32" = "linux", writeEnv = true) {
   const cwd = mkdtempSync(join(tmpdir(), "aliasmode-firefox-install-"));
   roots.push(cwd);
   const archive = join(cwd, "owned-browser.zip");
@@ -36,7 +36,7 @@ function fixture(platform: "linux" | "darwin" = "linux", writeEnv = true) {
   }
   const build: FirefoxRuntimeBuild = {
     platform, arch: platform === "darwin" ? "arm64" : "x64",
-    executablePath: platform === "darwin" ? "AliasMode.app/Contents/MacOS/aliasmode" : "aliasmode",
+    executablePath: platform === "darwin" ? "AliasMode.app/Contents/MacOS/aliasmode" : platform === "win32" ? "aliasmode.exe" : "aliasmode",
     archiveSha256: hash("approved archive"), executableSha256: hash("approved executable"),
   };
   const extract = async (_archive: string, destination: string) => {
@@ -183,6 +183,26 @@ test("Firefox setup rejects an unapproved archive before extraction or config ch
   expect(extracted).toBe(false);
   expect(existsSync(join(f.cwd, "browser"))).toBe(false);
   expect(readFileSync(join(f.cwd, ".env"), "utf8")).toBe(original);
+});
+
+test("slim Firefox install uses a local approved archive and reuses its verified portable cache", async () => {
+  const f = fixture("win32");
+  let extracts = 0;
+  const dependencies = {
+    builds: [f.build],
+    extract: async (archive: string, destination: string, platform: NodeJS.Platform) => {
+      extracts++;
+      await f.extract(archive, destination);
+    },
+  };
+  const options = { archive: f.archive, cwd: f.cwd, platform: "win32" as const, arch: f.build.arch, writeEnv: false, reuseInstalled: true };
+  const first = await installFirefox(options, dependencies);
+  const second = await installFirefox({ ...options, archive: undefined }, {
+    ...dependencies, fetch: async () => { throw new Error("offline cache must not fetch"); },
+  });
+  expect(second).toEqual(first);
+  expect(extracts).toBe(1);
+  expect(readFileSync(first.path, "utf8")).toBe("approved executable");
 });
 
 test("Firefox setup removes only its failed extraction and preserves prior configuration", async () => {

@@ -4,6 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { marker } from "./layout.ts";
 import manifest from "./managed-marker.json";
+import { slimPortableBuild } from "../paths.ts";
 
 type Check = (path: string, dir?: boolean) => void;
 
@@ -51,8 +52,12 @@ export function select(root: string, expectedApp: string, checked: Check) {
   checked(app, true);
   for (const name of ["AliasModePortable.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"]) checked(join(root, name));
   for (const name of ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe"]) checked(join(app, name));
-  for (const dir of ["firefox", "playwright", "playwright/node", "playwright/agent"]) checked(join(app, dir), true);
-  for (const file of ["firefox/aliasmode.exe", "playwright/node/node.exe",
+  if (!slimPortableBuild) {
+    checked(join(app, "firefox"), true);
+    checked(join(app, "firefox/aliasmode.exe"));
+  }
+  for (const dir of ["playwright", "playwright/node", "playwright/agent"]) checked(join(app, dir), true);
+  for (const file of ["playwright/node/node.exe",
     "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs", "playwright/agent/managed-host.node"]) {
     checked(join(app, file));
   }

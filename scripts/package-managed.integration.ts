@@ -46,6 +46,7 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
       texts: new Map([[key, bytes]]),
     });
     check();
+    expect(() => checkPackage(root, TEST_GIT_SHA, true)).toThrow("Missing or unexpected");
     for (const name of ["node-22.23.2-LICENSE.txt", "firefox-LICENSE.txt", "bun-LICENSE.md.txt",
       "webkit-JavaScriptCore-COPYING.LIB.txt", "texts/" + key + ".txt"]) {
       const file = join(appDir, "playwright/licenses", name);
