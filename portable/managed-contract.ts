@@ -34,7 +34,7 @@ export const pendingWrites = [
 ] as const;
 
 export const importPending = ["import.block", "import.block.tmp", "import-result.json.tmp"] as const;
-export function select(root: string, expectedApp: string, checked: Check) {
+export function select(root: string, expectedApp: string, checked: Check, slimBuild = slimPortableBuild) {
   for (const name of ["update.block", "update-work", ...pendingWrites, ...importPending, "portable", "portable.txt"]) absent(root, name);
   if (read(root, marker, checked) !== JSON.stringify(manifest)) throw new Error("Invalid managed portable marker");
   const current = read(root, "current.json", checked);
@@ -52,7 +52,7 @@ export function select(root: string, expectedApp: string, checked: Check) {
   checked(app, true);
   for (const name of ["AliasModePortable.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"]) checked(join(root, name));
   for (const name of ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe"]) checked(join(app, name));
-  if (!slimPortableBuild) {
+  if (!slimBuild) {
     checked(join(app, "firefox"), true);
     checked(join(app, "firefox/aliasmode.exe"));
   }

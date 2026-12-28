@@ -38,7 +38,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
   const [key] = readdirSync(sets);
   if (!key || !/^[0-9a-f]{32}$/.test(key)) throw new Error("Missing managed set");
   exact(sets, [key]);
-  const { app, data, pair } = select(root, join(sets, key, "app"), (path, dir = false) => host.plain(path, dir));
+  const { app, data, pair } = select(root, join(sets, key, "app"), (path, dir = false) => host.plain(path, dir), slim);
   exact(pair, ["app", "data", originFile]);
   exact(data, []);
   exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "playwright", ...(slim ? [] : ["firefox"])]);
