@@ -22,12 +22,13 @@ function files(dir: string, recursive = false): string[] {
 }
 
 // A cached executable alone cannot identify the browser's DLLs, resources or modified add-on.
-export function checkNoticeInputs(app: string) {
+export function checkNoticeInputs(app: string, slim = false) {
   if (Bun.revision !== "7c45ed97def1264717a1b55ab0f789f2ea58f986" ||
       hash(readFileSync(join(app, "playwright/node/node.exe"))) !==
         "0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4") {
     throw new Error("Portable Bun or Node runtime does not match notices");
   }
+  if (slim) return;
   const ff = join(app, "firefox");
   const tree = createHash("sha256");
   // SHA256 of sorted 'hex  archive/path\n' records from the pinned r2 Windows ZIP.
@@ -45,7 +46,7 @@ type Component = {
   notices: Record<string, string>;
 };
 
-function collect(app: string, offline: boolean) {
+function collect(app: string, offline: boolean, slim = false) {
   const components: Component[] = [];
   const texts = new Map<string, Buffer>();
   function add(component: Omit<Component, "notices">, root: string, paths: string[]) {
@@ -94,11 +95,13 @@ function collect(app: string, offline: boolean) {
   }
   packages(join(repo, "node_modules"), "npm-build");
   packages(join(app, "playwright/node_modules"), "npm-staged");
-  const ubo = join(app, "firefox/addons/UBO");
-  const { version } = JSON.parse(readFileSync(join(ubo, "manifest.json"), "utf8"));
-  add({ scope: "firefox", name: "uBlock Origin", version, license: "GPL-3.0-or-later",
-    source: "See SOURCES.txt for the modified distribution" }, ubo,
-    files(ubo, true).filter(file => notice.test(basename(file))));
+  if (!slim) {
+    const ubo = join(app, "firefox/addons/UBO");
+    const { version } = JSON.parse(readFileSync(join(ubo, "manifest.json"), "utf8"));
+    add({ scope: "firefox", name: "uBlock Origin", version, license: "GPL-3.0-or-later",
+      source: "See SOURCES.txt for the modified distribution" }, ubo,
+      files(ubo, true).filter(file => notice.test(basename(file))));
+  }
   components.sort((a, b) => [a.scope, a.name, a.version].join("/").localeCompare([b.scope, b.name, b.version].join("/")));
   return { components, texts };
 }
@@ -114,7 +117,7 @@ export function writeNotices(app: string, { components, texts }: ReturnType<type
   for (const [digest, bytes] of texts) writeFileSync(join(root, "texts", digest + ".txt"), bytes, { flag: "wx" });
 }
 
-export function checkNotices(app: string) {
+export function checkNotices(app: string, slim = false) {
   const root = directory(app);
   for (const name of fixed) {
     const bytes = readFileSync(join(root, name));
@@ -129,7 +132,7 @@ export function checkNotices(app: string) {
     if (basename(file) !== digest + ".txt") throw new Error("Damaged dependency notice");
     entries.add(digest);
   }
-  for (const scope of ["cargo-windows", "npm-build", "npm-staged", "firefox"]) {
+  for (const scope of ["cargo-windows", "npm-build", "npm-staged", ...(slim ? [] : ["firefox"])]) {
     if (!components.some(item => item.scope === scope && Object.keys(item.notices).length)) {
       throw new Error("Missing component notices: " + scope);
     }
@@ -141,10 +144,10 @@ export function checkNotices(app: string) {
   }
 }
 
-export function stageNotices(app: string, offline: boolean) {
-  checkNoticeInputs(app);
-  const notices = collect(app, offline);
+export function stageNotices(app: string, offline: boolean, slim = false) {
+  checkNoticeInputs(app, slim);
+  const notices = collect(app, offline, slim);
   writeNotices(app, notices);
-  checkNotices(app);
+  checkNotices(app, slim);
   console.log("Verified notices for " + notices.components.length + " component records, " + notices.texts.size + " distinct texts");
 }

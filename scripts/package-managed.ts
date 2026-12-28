@@ -55,7 +55,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
   for (const entry of inventory(app)) {
     if (!entry.dir) validateRelativeAppPath(entry.path);
   }
-  checkNotices(app);
+  checkNotices(app, slim);
   for (const file of [
     ...REQUIRED_APP_FILES.filter(file => !slim || !file.startsWith("firefox/")),
     ...(slim ? [] : ["firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja"]),

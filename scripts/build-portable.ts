@@ -96,7 +96,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
       trustJson: trust.trustJson,
     });
-    stageNotices(app, process.argv.includes("--offline"));
+    stageNotices(app, process.argv.includes("--offline"), slim);
   } else copy(join(repo, "portable", marker), join(stage, marker));
   // Keep the receipt outside the installation. Packaging can detect even a
   // single added, changed or missing runtime file before it reads the tree.
