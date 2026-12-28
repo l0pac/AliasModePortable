@@ -1,0 +1,33 @@
+# Trusted release tool
+
+This program is deliberately standalone. Before a real signing operation, copy the complete `release-trust` directory to a separately controlled machine or directory outside every candidate checkout. Compare its SHA-256 with the independently approved commit. Do not run this copy from a candidate worktree. Candidate files are opened as data; no candidate script, binary, hook, build step, or workflow is executed here.
+
+The upstream importer is disabled unless repository variable `UPSTREAM_IMPORT_ENABLED` is exactly `true`. Enabling it schedules a source-only merge candidate and PR. The workflow token can publish that candidate branch and PR only. It never has signing keys; imported code is not run in that workflow. Workflow changes in the imported tree block the candidate.
+
+## Local synthetic check
+
+```powershell
+$env:PATH = 'C:\Users\PC\.bb\thread-storage\thr_fimi6ixmdm\bun-windows-x64-baseline;' + $env:PATH
+bun test .\release-trust\trusted-release.test.ts
+```
+
+Tests use artificial bytes and one-time Ed25519 keys created in the OS temp folder. They do not execute the synthetic package.
+
+## Owner-operated release flow
+
+1. Keep `UPSTREAM_IMPORT_ENABLED` unset until the import workflow has been reviewed and the repository's isolated build/test jobs and exact required-check list are configured. The sample importer is not a trusted approval and does not merge its PR.
+2. Separately install and pin this tool. On a clean release host, use a read-only `gh` login for the API checks. Configure a reviewed `required-checks.json`; the list must include every required pre-sign check. Then run `node trusted-release.mjs collect <PR> required-checks.json` to inspect GitHub's exact PR head, import parents, tag object, reviews, changed files, and check runs. The `sign` command collects them again from GitHub immediately before signing.
+3. Build/pack the candidate in a disposable isolated worker with no key access. Assemble the existing `portable/update/release.ts` outputs into a new bundle directory with `manifest.json`, the exact package basename from the manifest, signed `revocations.json`, offline `root-keys.json`, `components.json`, and `SHA256SUMS.txt`. Confirm every component's source, version, SHA-256, and redistribution right. Unknown rights block the release.
+4. Obtain an independent owner approval file bound to the exact candidate SHA and manifest SHA. Keep the root private key offline. Use separate Ed25519 release and root keys; the root public key must be pinned out of band by the installed client. Do not put either private key in GitHub or in an import/build job.
+5. From the separately installed tool, run `node trusted-release.mjs sign <PR> required-checks.json <bundle> <owner-approval.json> <release-key.pem> <root-key.pem>`. It fetches fresh authoritative GitHub review/check/parent information and signs only metadata bytes with the client's existing manifest and revocation signature domains. The repository code is never loaded.
+6. Freeze the signed directory. Run the required post-sign matrix on that exact directory; record exact manifest/package hashes for each case. `verify` checks detached signatures, key status, release/revocation identity, and pinned root. `verifySignedMatrix` rejects a different SHA, failed, missing, skipped, xfail, xpass, or errored matrix entry. Include a synthetic signed predecessor held outside the public feed.
+7. Prepare the exact feed without rebuilding: call exported `prepareFeed(bundle, matrix, newEmptyDirectory)` from a separately installed local harness. It copies only `manifest.json`, `manifest.json.sig`, `revocations.json`, `revocations.json.sig`, and the manifest's exact package filename, then compares their hashes. Publication remains a separate owner action and is disabled in this repository workflow.
+
+The feed names and detached signature domains match `portable/update/feed.ts` and `portable/update/contract.ts`; the pinned root key is an out-of-band client trust anchor, not an update URL. Do not publish `root-keys.json` as a replacement trust anchor through the same feed.
+
+## Current limits
+
+- The import action and local verifier have not been enabled or used against GitHub in this task. Branch protection, exact check names, protected environments, independent reviewer identities, and GitHub token policy still need repository-owner configuration.
+- The tool enforces candidate provenance, reviewer/check SHA, clean outer bundle names, component declarations, checksums, and signatures. It does not parse every `.amupkg` entry or independently prove redistribution rights; those require a trusted archive inspector and legal inventory source before real signing.
+- Matrix records are exact-hash bound but are not yet authenticated as CI attestations by this tool. A real release must supply records from a separately trusted runner; a locally edited JSON matrix is not acceptable evidence.
+- The release workflow and feed publication are intentionally closed. This code does not publish, access a real key, notify anyone, or claim full Windows 10/11, removable NTFS, or predecessor acceptance.
