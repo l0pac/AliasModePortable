@@ -971,7 +971,16 @@ pub fn run() {
             #[cfg(not(feature = "managed-portable"))]
             let _ = api;
             #[cfg(feature = "managed-portable")]
-            if code == Some(shutdown::UPDATE_EXIT) {
+            if code == Some(managed::MODE_RESTART_EXIT) {
+                if app
+                    .state::<Arc<shutdown::CloseState>>()
+                    .restart_exit_allowed()
+                {
+                    exit_code.store(managed::MODE_RESTART_EXIT, Ordering::Release);
+                } else {
+                    api.prevent_exit();
+                }
+            } else if code == Some(shutdown::UPDATE_EXIT) {
                 if !app
                     .state::<Arc<shutdown::CloseState>>()
                     .update_exit_allowed()
@@ -1023,7 +1032,10 @@ pub fn run() {
                     sidecar.inner(),
                 ));
                 #[cfg(feature = "managed-portable")]
-                if exit_code.load(Ordering::Acquire) == shutdown::UPDATE_EXIT {
+                if matches!(
+                    exit_code.load(Ordering::Acquire),
+                    shutdown::UPDATE_EXIT | managed::MODE_RESTART_EXIT
+                ) {
                     return; // the owned sidecar already confirmed shutdown and exited
                 }
                 let _ = sidecar.kill_owned();

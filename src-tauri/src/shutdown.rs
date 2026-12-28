@@ -26,6 +26,8 @@ const EXIT_READY: u8 = 5;
 const DRAINING: u8 = 6;
 #[cfg(feature = "managed-portable")]
 const UPDATE_READY: u8 = 7;
+#[cfg(feature = "managed-portable")]
+const RESTART_READY: u8 = 8;
 
 impl CloseState {
     fn transition(&self, from: u8, to: u8) -> bool {
@@ -82,6 +84,10 @@ impl CloseState {
     #[cfg(feature = "managed-portable")]
     pub(crate) fn update_exit_allowed(&self) -> bool {
         self.in_progress.load(Ordering::Acquire) == UPDATE_READY
+    }
+    #[cfg(feature = "managed-portable")]
+    pub(crate) fn restart_exit_allowed(&self) -> bool {
+        self.in_progress.load(Ordering::Acquire) == RESTART_READY
     }
     #[cfg(feature = "managed-portable")]
     pub(crate) fn normal_exit_allowed(&self, has_service_window: bool) -> bool {
@@ -235,7 +241,13 @@ fn finish_after_cleanup(
                     state.in_progress.store(EXIT_READY, Ordering::Release);
                     app.exit(0);
                 }
+                #[cfg(not(feature = "managed-portable"))]
                 CleanupAction::Restart => app.request_restart(),
+                #[cfg(feature = "managed-portable")]
+                CleanupAction::Restart => {
+                    state.in_progress.store(RESTART_READY, Ordering::Release);
+                    app.exit(crate::managed::MODE_RESTART_EXIT);
+                }
             },
             Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
         }
@@ -430,6 +442,21 @@ mod tests {
             assert!(!state.begin_download());
             assert!(state.claim_restart().is_err());
         }
+    }
+
+    #[cfg(feature = "managed-portable")]
+    #[test]
+    fn restart_requires_completed_cleanup_and_cannot_authorize_update() {
+        let state = CloseState::default();
+        state.claim_restart().unwrap();
+        assert!(!state.restart_exit_allowed());
+        state
+            .in_progress
+            .store(super::RESTART_READY, super::Ordering::Release);
+        assert!(state.restart_exit_allowed());
+        assert!(!state.normal_exit_allowed(false));
+        assert!(!state.update_exit_allowed());
+        assert!(!state.begin_download());
     }
 
     #[cfg(feature = "managed-portable")]

@@ -15,6 +15,9 @@ const MCP: &str = "aliasmode-mcp.exe";
 const SIDECAR: &str = "aliasmode-sidecar.exe";
 const NODE: &str = "playwright/node/node.exe";
 
+/// Private desktop-to-root signal, distinct from update handoff (43) and probes (42).
+pub const MODE_RESTART_EXIT: i32 = 44;
+
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
         Ok(())
