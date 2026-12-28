@@ -63,17 +63,22 @@ function checkSpace(root: string, pair: string, report: VerifiedUpdateReport | n
 // Before drain, WebView2 can remove profile/cache temp files between directory
 // enumeration and inspection. Retry a bounded full measurement; the strict
 // post-drain measurement below still rejects every unsafe or unstable tree.
-function checkSpaceBeforeDrain(root: string, pair: string, report: VerifiedUpdateReport, undo: Undo | null) {
-  const deadline = performance.now() + 1500;
+export function retryInspection<T>(inspect: () => T, waitMs: number, changingTree = false): T {
+  const deadline = performance.now() + waitMs;
   for (;;) {
-    try { checkSpace(root, pair, report, undo); return; }
+    try { return inspect(); }
     catch (error) {
-      const code = failureCode(error);
-      const missing = error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";
-      if ((!missing && code !== "FILE_BUSY") || performance.now() >= deadline) throw error;
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      const transient = failureCode(error) === "FILE_BUSY" || code === "EACCES" || code === "EPERM" ||
+        (changingTree && code === "ENOENT");
+      if (!transient || performance.now() >= deadline) throw error;
       Bun.sleepSync(50);
     }
   }
+}
+
+function checkSpaceBeforeDrain(root: string, pair: string, report: VerifiedUpdateReport, undo: Undo | null) {
+  retryInspection(() => checkSpace(root, pair, report, undo), 1500, true);
 }
 
 function prepareWorkspace(root: string, tx: Operation) {
@@ -99,16 +104,7 @@ export function initializeWorkspace(root: string, scratch: string, next: string)
 // section being released. Retry only the disposable probe tree. Gate,
 // session, access and preflight checks keep their separate admission rules.
 export function verifyReleasedWorkspace(scratch: string) {
-  const deadline = performance.now() + 3000;
-  for (;;) {
-    try {
-      inventory(scratch, true);
-      return;
-    } catch (error) {
-      if (failureCode(error) !== "FILE_BUSY" || performance.now() >= deadline) throw error;
-      Bun.sleepSync(50);
-    }
-  }
+  retryInspection(() => inventory(scratch, true), 3000);
 }
 
 function stage(root: string, tx: Operation, report: VerifiedUpdateReport, options: VerifyUpdateOptions) {
@@ -216,24 +212,18 @@ function execute(root: string, installed: InstalledManagedState, trust: Validate
     withStoppedRoot(root, () => {
       try {
         // WebView can release its last file after the desktop process has exited.
-        const deadline = performance.now() + (drain ? 5000 : 0);
-        for (;;) {
-          try { preflight(root, tx); break; }
-          catch (error) {
-            const missing = error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";
-            if ((!missing && failureCode(error) !== "FILE_BUSY") || performance.now() >= deadline) throw error;
-            Bun.sleepSync(100);
+        tx.source = retryInspection(() => {
+          preflight(root, tx);
+          valid(readdirSync(p.active).sort().join("/") === "app/data/" + originFile);
+          if (installed.origin) treeHash(installed.app, installed.origin.manifest);
+          if (previous) {
+            if (!report) checkUndo(installed, previous, trust);
+            else valid(treeHash(p.previous!) === previous.digest);
           }
-        }
+          checkSpace(root, p.active, report, previous);
+          return treeHash(p.active);
+        }, drain ? 5000 : 1500, !!drain);
         checkFreshness();
-        valid(readdirSync(p.active).sort().join("/") === "app/data/" + originFile);
-        if (installed.origin) treeHash(installed.app, installed.origin.manifest);
-        if (previous) {
-          if (!report) checkUndo(installed, previous, trust);
-          else valid(treeHash(p.previous!) === previous.digest);
-        }
-        checkSpace(root, p.active, report, previous);
-        tx.source = treeHash(p.active);
         tx.phase = "copy";
         record(root, tx);
         valid(copyTree(p.active, p.backup) === tx.source);

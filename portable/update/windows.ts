@@ -79,9 +79,6 @@ function loadKernel32() {
     CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr"], returns: "i64" },
     CloseHandle: { args: ["i64"], returns: "i32" },
     MoveFileExW: { args: ["ptr", "ptr", "u32"], returns: "i32" },
-    FindFirstStreamW: { args: ["ptr", "i32", "ptr", "u32"], returns: "i64" },
-    FindNextStreamW: { args: ["i64", "ptr"], returns: "i32" },
-    FindClose: { args: ["i64"], returns: "i32" },
   }).symbols;
 }
 
@@ -115,44 +112,53 @@ function assertSupportedWindowsDrive(targetPath: string): string {
   return drive;
 }
 
-// Capture GetLastError immediately after a failed Win32 call. Let the caller
-// retry the whole inventory, never skip an entry or assume it had no ADS.
-function inspectionError(code: number): number {
+// LastError is only a hint for scheduling another complete inspection.
+// No value here can turn a failed call into successful admission.
+function inspectionError(code: number): never {
   if (code === 2 || code === 3) { // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
     throw Object.assign(new Error("Entry disappeared during inspection"), { code: "ENOENT" });
   }
-  return code;
+  if (code === 5 || code === 32 || code === 33) throw new UpdateRefusal("FILE_BUSY", "File inaccessible or in use");
+  throw new UpdateRefusal("UNSAFE_PATH", "Cannot inspect file");
 }
 
-const ERROR_HANDLE_EOF = 38;
+function loadNt() {
+  return dlopen("ntdll.dll", {
+    NtQueryInformationFile: { args: ["i64", "ptr", "ptr", "u32", "u32"], returns: "u32" },
+  }).symbols;
+}
+let nt: ReturnType<typeof loadNt> | undefined;
+
 export function assertNoNtfsAlternateStreams(targetPath: string, directory: boolean): void {
   const k32 = win();
-  const streamInfo = Buffer.alloc(1024);
-  const handle = k32.FindFirstStreamW(fileName(targetPath), 0, streamInfo, 0);
-  if (handle === -1n) {
-    const code = inspectionError(k32.GetLastError());
-    requireUpdate(directory && code === ERROR_HANDLE_EOF, "UNSAFE_PATH", "Cannot inspect NTFS streams");
-    return;
-  }
+  // Metadata only, share all (including our own exclusive lock files).
+  const handle = k32.CreateFileW(fileName(targetPath), 0, 7, null, 3,
+    0x00200000 | (directory ? 0x02000000 : 0), null);
+  if (handle === -1n) inspectionError(k32.GetLastError());
   try {
-    requireUpdate(!directory, "ADS_DETECTED", "Alternate Data Stream attached to directory");
-    const firstName = streamInfo.subarray(8).toString("utf16le").split("\0")[0];
-    if (firstName !== "::$DATA" || k32.FindNextStreamW(handle, streamInfo)) {
-      throw new UpdateRefusal("ADS_DETECTED", "Alternate Data Stream attached to file");
+    // FileStreamInformation (22), synchronous handle, x64 IO_STATUS_BLOCK.
+    // The entire allowed list is empty for a directory or exactly one
+    // FILE_STREAM_INFORMATION header followed by the unnamed UTF-16 stream.
+    const io = Buffer.alloc(16, 0xff);
+    const streams = Buffer.alloc(1024);
+    const status = (nt ??= loadNt()).NtQueryInformationFile(handle, io, streams, streams.length, 22);
+    if (status === 0xc0000022 || status === 0xc0000043 || status === 0xc0000054) {
+      throw new UpdateRefusal("FILE_BUSY", "Cannot access NTFS streams");
     }
-    requireUpdate(inspectionError(k32.GetLastError()) === ERROR_HANDLE_EOF, "UNSAFE_PATH", "Cannot finish NTFS stream inspection");
+    requireUpdate(status === 0 && io.readUInt32LE() === 0, "UNSAFE_PATH", "Incomplete NTFS stream list");
+    const bytes = io.readBigUInt64LE(8);
+    requireUpdate(directory ? bytes === 0n :
+      bytes === 38n && streams.readUInt32LE() === 0 && streams.readUInt32LE(4) === 14 &&
+      streams.toString("utf16le", 24, 38) === "::$DATA", "ADS_DETECTED", "Unexpected NTFS stream list");
   } finally {
-    k32.FindClose(handle);
+    k32.CloseHandle(handle);
   }
 }
 
 export function attributes(path: string) {
   const k32 = win();
   const value = k32.GetFileAttributesW(fileName(path));
-  if (value === 0xffffffff) {
-    inspectionError(k32.GetLastError());
-    throw new UpdateRefusal("UNSAFE_PATH", "Cannot inspect file attributes");
-  }
+  if (value === 0xffffffff) inspectionError(k32.GetLastError());
   return value;
 }
 
@@ -252,11 +258,7 @@ export function probeUnused(path: string, directory: boolean) {
   const k32 = win();
   const handle = k32.CreateFileW(fileName(path), directory || (attributes(path) & 1) ? 0x80010000 : 0xc0010000, 0, null, 3,
     0x00200000 | (directory ? 0x02000000 : 0), null);
-  if (handle === -1n) {
-    const code = inspectionError(k32.GetLastError());
-    if (code === 32 || code === 33) throw new UpdateRefusal("FILE_BUSY", "File in use");
-    throw new UpdateRefusal("UNSAFE_PATH", "Cannot probe file usage");
-  }
+  if (handle === -1n) inspectionError(k32.GetLastError());
   k32.CloseHandle(handle);
 }
 
