@@ -31,13 +31,16 @@ describe('upstream automation trust boundary', () => {
   });
 
   test('only the fork push signer has write permissions and it verifies the exact raw artifact', () => {
-    const manual = workflow('ci.yml').split('  portable_test_zip:\n    name:')[1]!.split('\n  ubuntu:')[0]!;
+    const ci = workflow('ci.yml');
     const push = workflow('portable-test-local.yml');
     expect(push).toContain('push:\n    branches: [main, feat/portable-launcher]');
     expect(push).toContain('workflow_dispatch:');
+    expect(push).toContain("if: github.event_name == 'push' || github.ref == 'refs/heads/main'");
+    expect(push).toContain('uses: ./.github/workflows/portable-package.yml');
+    expect(ci).not.toContain('portable_test_zip');
     expect(push).not.toMatch(/workflow_call|pull_request|secrets\./);
     const [builder, signer] = push.split('\n  attest:\n');
-    for (const caller of [manual, builder!]) {
+    for (const caller of [builder!]) {
       expect(caller).toContain('uses: ./.github/workflows/portable-package.yml');
       expect(caller).not.toContain(': write');
     }

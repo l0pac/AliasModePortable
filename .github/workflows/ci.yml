@@ -2,8 +2,7 @@ name: Client CI
 
 # Pushes and pull requests run only the Ubuntu job. The Windows packaging and
 # acceptance pipeline runs on a manual dispatch from main (Actions > Client CI >
-# Run workflow) before a release. A separate opt-in dispatch can package the
-# portable test ZIP from feat/portable-launcher. release-candidate.yml and
+# Run workflow) before a release. release-candidate.yml and
 # client-compatibility.yml take the installer from that dispatched run.
 on:
   push:
@@ -17,12 +16,6 @@ on:
         default: true
         type: boolean
   workflow_dispatch:
-    inputs:
-      portable_test_zip:
-        description: Build the portable test ZIP from feat/portable-launcher
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   actions: read
@@ -53,16 +46,8 @@ concurrency:
     }}
 
 jobs:
-  portable_test_zip:
-    name: Portable test-local Windows x64
-    if: github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher'
-    uses: ./.github/workflows/portable-package.yml
-    permissions:
-      contents: read
-
   ubuntu:
     name: Ubuntu tests and checks
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +66,7 @@ jobs:
 
   windows_firefox:
     name: Pinned AliasMode Firefox runtime
-    if: ${{ (github.event_name == 'workflow_dispatch' || inputs.client_ci_reusable_call == true) && !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
+    if: github.event_name == 'workflow_dispatch' || inputs.client_ci_reusable_call == true
     runs-on: windows-latest
     outputs:
       archive_sha256: ${{ steps.verify.outputs.archive_sha256 }}
@@ -164,7 +149,6 @@ jobs:
 
   windows_cache:
     name: Windows cache and provenance
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
     needs: windows_firefox
     runs-on: windows-latest
     outputs:
@@ -401,7 +385,6 @@ jobs:
 
   windows_synthetic_successor:
     name: Windows unsigned synthetic successor
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
     needs: windows_cache
     runs-on: windows-latest
     timeout-minutes: 35
@@ -556,7 +539,6 @@ jobs:
 
   windows_prepare:
     name: Windows prepared bundle inputs
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
     needs: windows_cache
     runs-on: windows-latest
     steps:
@@ -645,7 +627,7 @@ jobs:
   windows_full:
     name: Windows full offline package
     needs: windows_cache
-    if: ${{ needs.windows_cache.outputs.cache_hit == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
+    if: needs.windows_cache.outputs.cache_hit == 'false'
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
@@ -733,7 +715,7 @@ jobs:
   windows_slim:
     name: Windows slim updater package
     needs: [windows_cache, windows_prepare]
-    if: ${{ needs.windows_cache.outputs.cache_hit == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
+    if: needs.windows_cache.outputs.cache_hit == 'false'
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
@@ -808,7 +790,6 @@ jobs:
   windows_source:
     name: Windows source tests and checks
     needs: [windows_cache, windows_prepare]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
@@ -997,7 +978,6 @@ jobs:
     if: >-
       ${{
         always() &&
-        !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') &&
         needs.windows_cache.result == 'success' &&
         needs.windows_cache.outputs.cache_hit == 'false' &&
         needs.windows_full.result == 'success' &&
@@ -1117,7 +1097,6 @@ jobs:
     if: >-
       ${{
         always() &&
-        !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') &&
         needs.windows_cache.result == 'success' &&
         (
           needs.windows_cache.outputs.cache_hit == 'true' ||
@@ -1170,7 +1149,6 @@ jobs:
     if: >-
       ${{
         always() &&
-        !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') &&
         needs.windows_cache.result == 'success' &&
         (
           needs.windows_cache.outputs.cache_hit == 'true' ||
@@ -1224,7 +1202,6 @@ jobs:
     if: >-
       ${{
         always() &&
-        !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') &&
         needs.windows_cache.result == 'success' &&
         (
           needs.windows_cache.outputs.cache_hit == 'true' ||
@@ -1279,7 +1256,6 @@ jobs:
     if: >-
       ${{
         always() &&
-        !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') &&
         github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/main' &&
         needs.windows_cache.result == 'success' &&
@@ -1345,7 +1321,7 @@ jobs:
       - windows_accept_runtime
       - windows_accept_browser
       - windows_accept_cloud
-    if: ${{ always() && !(github.event_name == 'workflow_dispatch' && inputs.portable_test_zip == true && github.ref == 'refs/heads/feat/portable-launcher') }}
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Enforce Windows DAG result

@@ -13,8 +13,10 @@ Push в `main` или `feat/portable-launcher` форка автоматичес
 ```powershell
 $sha = 'полный SHA коммита из GitHub'
 if ($sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Укажите полный SHA' }
+$sourceRef = 'refs/heads/feat/portable-launcher' # Для сборки из main укажите refs/heads/main
+if ($sourceRef -notin @('refs/heads/main', 'refs/heads/feat/portable-launcher')) { throw 'Неожиданная ветка' }
 $zip = "AliasModePortable-x64-$($sha.Substring(0,12)).zip"
-gh attestation verify $zip --repo l0pac/AliasModePortable --source-digest $sha --source-ref refs/heads/main --signer-workflow l0pac/AliasModePortable/.github/workflows/portable-test-local.yml --signer-digest $sha
+gh attestation verify $zip --repo l0pac/AliasModePortable --source-digest $sha --source-ref $sourceRef --signer-workflow l0pac/AliasModePortable/.github/workflows/portable-test-local.yml --signer-digest $sha
 if ($LASTEXITCODE) { throw 'Происхождение ZIP не подтверждено' }
 ```
 
