@@ -3,7 +3,6 @@
 import { createPrivateKey } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterSigning, attestationDomain, authenticate, beforeSigning, bytes, check, detached, installDomain,
   manifestDomain, parse, policy, revocationDomain, sha, small, subject } from './authority.mjs';
 import { checkStreams, copyChecked, disjoint, physical, stage, writeNew } from './filesystem.mjs';
@@ -56,7 +55,7 @@ function inspect(p, dir, trust, signed) {
   }
   names(dir,[manifestName,m.package.fileName,'install',...(signed ? external.map(([n]) => n) : []),
     ...signatures.map(f => f.path)]);
-  const root = installation(join(dir,'install'), inv,p,m);
+  const root = installation(join(dir,'install'), inv,p,m,trust);
   inspectPackage(join(dir,m.package.fileName),m);
   const source = [file(manifestName,raw),packageFile(m),...root];
   const unsigned = sorted([...source,...external.map(([n,data]) => file(n,data))]);
@@ -67,7 +66,8 @@ function inspect(p, dir, trust, signed) {
 function signBundle(p, trust, dir, evidence, pem, output) {
   const a = inspect(p,dir,trust,false);
   beforeSigning(p,evidence,a.unsigned);
-  checkStreams([dir]);
+  if (p.previous) previous(p,trust,a.list,a.m);
+  checkStreams(p.previous ? [dir,join(trust,'previous')] : [dir]);
   stage(output, temp => {
     copyChecked(dir,temp,a.source);
     mkdirSync(join(temp,'install','sets',parse(a.inv).set,'data'));
@@ -96,10 +96,10 @@ function feed(dir, output, a) {
 
 const arity = new Map([
   ['sign-revocations',1], ['attest',3], ['inspect',1], ['sign',4],
-  ['inspect-signed',2], ['verify',2], ['prepare-feed',3],
+  ['inspect-signed',2], ['verify',2], ['verify-install',3], ['prepare-feed',3],
 ]);
 
-export function run([cmd, trustDir, pin, ...args]) {
+function run([cmd, trustDir, pin, ...args]) {
   check(arity.get(cmd) === args.length && trustDir && pin, 'Команды и параметры см. в README.md');
   const trust = physical(trustDir);
   const p = policy(small(join(trust,'policy.json')),pin);
@@ -141,18 +141,21 @@ export function run([cmd, trustDir, pin, ...args]) {
   const target = { ...subject(p,a.frozen), previousSha256: sha(bytes(old)) };
   if (cmd === 'inspect-signed') return target;
   afterSigning(p,evidence,a.frozen,old);
+  if (cmd === 'verify-install') {
+    const copy = physical(args[2]);
+    installation(copy,a.inv,p,a.m,trust);
+    checkStreams([copy]);
+  }
   if (cmd === 'prepare-feed') feed(dir,output,a);
   return target;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const result = run(process.argv.slice(2));
-    console.log(result ? JSON.stringify(result) : 'OK');
-  } catch (e) {
-    // Never echo parser exceptions, OS paths, payloads, private keys or secret snippets.
-    const reason = e.constructor === Error && !e.code ? e.message : 'Ошибка формата, ключа или файловой операции';
-    console.error('Выпуск заблокирован. ' + reason);
-    process.exitCode = 1;
-  }
+try {
+  const result = run(process.argv.slice(2));
+  console.log(result ? JSON.stringify(result) : 'OK');
+} catch (e) {
+  // Never echo parser exceptions, OS paths, payloads, private keys or secret snippets.
+  const reason = e.constructor === Error && !e.code ? e.message : 'Ошибка формата, ключа или файловой операции';
+  console.error('Выпуск заблокирован. ' + reason);
+  process.exitCode = 1;
 }

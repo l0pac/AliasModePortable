@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterSigning, beforeSigning, bytes, policy, subject, sha } from './authority.mjs';
@@ -20,6 +20,8 @@ test('pre and post attestations are separate, exact, authenticated and complete'
   const dir = mkdtempSync(join(tmpdir(), 'trust-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { load, privateKeys } = fixture(), p = load();
+  mkdirSync(join(dir,'logs'));
+  for (const name of [...p.build,...p.matrix]) writeFileSync(join(dir,'logs',sha(name)),name);
   const files = ['unsigned'], frozen = ['signed'], old = ['old'];
   pre(dir, p, privateKeys, files);
   beforeSigning(p, dir, files);
@@ -31,6 +33,10 @@ test('pre and post attestations are separate, exact, authenticated and complete'
   const rows = p.matrix.map(success);
   matrix(rows);
   post();
+  const log = join(dir,'logs',rows[0].logSha256);
+  writeFileSync(log,'tamper');
+  assert.throws(post);
+  writeFileSync(log,rows[0].name);
   assert.throws(() => afterSigning(p, dir, files, old));
   assert.throws(() => afterSigning(p, dir, frozen, files));
   matrix(rows.slice(1));

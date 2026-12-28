@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { bytes, check, digest, exact, parse, plain, readFile, sha, small } from './authority.mjs';
+import { bytes, check, digest, exact, parse, plain, readFile, record, sha, small } from './authority.mjs';
 import { MiB } from './metadata.mjs';
 import { content } from './package.mjs';
 
@@ -42,7 +42,7 @@ function rights(row) {
 
 // The external inventory is also the exact detached-signature payload for first install.
 // Each app row covers BOTH its on-disk bytes and its uncompressed archive entry.
-export function installation(dir, raw, p, m) {
+export function installation(dir, raw, p, m, trust) {
   check(sha(raw) === p.inventorySha256, 'Инвентарь не закреплен');
   const inventory = parse(raw);
   exact(inventory, 'schema revision manifestSha256 set files');
@@ -62,9 +62,10 @@ export function installation(dir, raw, p, m) {
   const app = new Map(m.files.map(f => [pair + '/app/' + f.path, f]));
   const paths = [...launchers.keys(), ...licenses, ...expected.keys(), ...app.keys()].sort();
   check(files.length === paths.length, 'Неверное число компонентов');
+  for (const row of files) rights(row);
+  for (const id of new Set(files.map(f => f.rightsSha256))) record(join(trust,'rights'),id);
   checkTree(dir, paths, pair + '/data');
   for (const [i, row] of files.entries()) {
-    rights(row);
     const path = paths[i];
     check(row.path === path, 'Нет точного соответствия инвентарю');
     const full = join(dir,path);

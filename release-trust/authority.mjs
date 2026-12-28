@@ -59,6 +59,23 @@ export function readFile(path, limit, consume) {
 }
 
 export const small = (path, limit = 1024 * 1024) => readFile(path, limit, (read, size) => read(size));
+
+// Keep logs and legal documents outside the distribution. A signed hash
+// without the corresponding local record is insufficient for this gate.
+export function record(dir, id) {
+  check(digest(id), 'Неверный SHA-256 документа');
+  plain(dir, true);
+  readFile(join(dir,id), 1024 * 1024 * 1024, (read, size) => {
+    check(size > 0, 'Нет подтверждающего документа');
+    const hash = createHash('sha256');
+    while (size) {
+      const block = read(Math.min(size, 1024 * 1024));
+      hash.update(block);
+      size -= block.length;
+    }
+    check(hash.digest('hex') === id, 'Подмена подтверждающего документа');
+  });
+}
 const message = (domain, raw) => Buffer.concat([Buffer.from(domain + '\0'), raw]);
 const prefix = (domain, raw, key) => ({
   schema: 1, domain, algorithm: 'ed25519', keyId: key.id, payloadSha256: sha(raw),
@@ -83,8 +100,9 @@ export function detached(domain, raw, key, privateKey) {
 const roles = 'provenance build review owner matrix release revocation';
 export const buildChecks = Object.freeze(['isolated-build', 'isolated-tests', 'secret-isolation']);
 export const matrixChecks = Object.freeze([
+  'win10-x64-clean-offline', 'win11-x64-clean-offline', 'portable-move-path', 'removable-ntfs',
   ...['win10', 'win11'].flatMap(os => ['local', 'removable'].map(disk => os + '-x64-' + disk + '-ntfs-clean-offline')),
-  'entrypoints-no-appdata-hkcu', 'optional-engines-webview2', 'portable-move-path', 'secret-reauth',
+  'entrypoints-no-appdata-hkcu', 'optional-engines-webview2', 'secret-reauth',
   'explicit-import-source-integrity', 'local-api-key-isolation', 'migration-and-rollback',
   'shutdown-and-admission', 'failure-every-phase', 'power-loss-disk-full-locks', 'recovery-and-cleanup',
   'signature-and-revocation', 'downgrade-and-tampering', 'manual-rollback-data', 'neighbor-isolation',
@@ -147,14 +165,17 @@ function evidence(p, dir, role, target) {
   return a.result;
 }
 
-function passed(results, names) {
+function passed(results, names, dir) {
   check(Array.isArray(results) && results.length === names.length, 'Неполная матрица');
   const missing = new Set(names);
+  const logs = new Set();
   for (const r of results) {
     exact(r, 'name status passed failed skipped xfail xpass errors logSha256');
     check(missing.delete(r.name) && r.status === 'passed' && positive(r.passed) && digest(r.logSha256) &&
       [r.failed, r.skipped, r.xfail, r.xpass, r.errors].every(x => x === 0), 'Проверка отсутствует или не прошла полностью');
+    logs.add(r.logSha256);
   }
+  for (const id of logs) record(join(dir,'logs'),id);
 }
 
 export function beforeSigning(p, dir, files) {
@@ -162,12 +183,12 @@ export function beforeSigning(p, dir, files) {
   const o = p.origin;
   check(bytes(read('provenance')).equals(bytes({ ...o, parents: [o.baseSha, o.upstreamSha],
     base: 'main', head: p.revision, mergeable: true, workflowChanges: false })), 'Происхождение не подтверждено');
-  passed(read('build'), p.build);
+  passed(read('build'), p.build, dir);
   check(bytes(read('review')).equals(bytes({ pr: o.pr, reviewer: o.reviewer, approved: true })), 'Нет независимого ревью');
   check(bytes(read('owner')).equals(bytes({ authorized: true })), 'Нет разрешения владельца');
 }
 
 export function afterSigning(p, dir, signedFiles, previousFiles) {
   const target = { ...subject(p, signedFiles), previousSha256: sha(bytes(previousFiles)) };
-  passed(evidence(p, dir, 'matrix', target), p.matrix);
+  passed(evidence(p, dir, 'matrix', target), p.matrix, dir);
 }

@@ -2,7 +2,7 @@
 // Node process running a copy with no client modules, package.json or checkout.
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
   rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,7 +32,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
     const { input, load, privateKeys } = fixture();
     const pem = (role: string) => join(base,role+'.pem');
     for (const [role,key] of Object.entries(privateKeys)) {
-      writeFileSync(pem(role), (key as any).export({ type: 'pkcs8', format: 'pem' }));
+      writeFileSync(pem(role), key.export({ type: 'pkcs8', format: 'pem' }));
     }
     const host = createPortableTestHostFs();
     function pack(build: number, output: string) {
@@ -54,7 +54,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
     }
     const old = pack(1,join(authority,'previous'));
     signPinnedArtifact({ kind: 'manifest', artifactPath: old.manifestPath, expectedSha256: old.manifestSha256,
-      privateKey: privateKeys.release, outputSigPath: old.manifestPath+'.sig', host });
+      privateKey: privateKeys.release!, outputSigPath: old.manifestPath+'.sig', host });
     input.previous.manifestSha256 = old.manifestSha256;
     const next = pack(2,candidate);
     const install = join(candidate,'install');
@@ -86,10 +86,24 @@ test('isolated offline CLI, real packer and client verification with disposable 
       return load();
     }
     const p = pin();
+    const logs = dir('evidence/logs');
+    for (const name of [...p.build,...p.matrix]) writeFileSync(join(logs,sha(name)),name);
     let policyPin = p.pin;
+    const env: NodeJS.ProcessEnv = { ...process.env, APPDATA: appData, LOCALAPPDATA: localData };
+    if (process.platform === 'win32' && !env.ALIASMODE_TRUSTED_PWSH) {
+      const standard = join(env.ProgramFiles!, 'PowerShell', '7', 'pwsh.exe');
+      if (existsSync(standard)) env.ALIASMODE_TRUSTED_PWSH = standard;
+      else {
+        const probe = spawnSync(join(env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+          ['-NoProfile','-NonInteractive','-Command','(Get-AppxPackage -Name Microsoft.PowerShell).InstallLocation'],
+          { cwd: tool, windowsHide: true, encoding: 'utf8', env });
+        if (!probe.stdout?.trim()) throw new Error('Set ALIASMODE_TRUSTED_PWSH to PowerShell 7.2+');
+        env.ALIASMODE_TRUSTED_PWSH = join(probe.stdout.trim(),'pwsh.exe');
+      }
+    }
     function cli(ok: boolean, cmd: string, ...args: string[]) {
       const r = spawnSync('node',[join(tool,'trusted-release.mjs'),cmd,authority,policyPin,...args], {
-        cwd: tool, windowsHide: true, encoding: 'utf8', env: { ...process.env, APPDATA: appData, LOCALAPPDATA: localData },
+        cwd: tool, windowsHide: true, encoding: 'utf8', env,
       });
       if (r.status !== (ok ? 0 : 1)) throw new Error(cmd+' exit '+r.status+' '+r.stderr+' '+r.stdout);
       if (ok) return r.stdout.trim() === 'OK' ? null : JSON.parse(r.stdout);
@@ -105,6 +119,8 @@ test('isolated offline CLI, real packer and client verification with disposable 
     cli(false,'inspect',candidate);
     files[0]!.redistribution = 'confirmed';
     policyPin = pin().pin;
+    cli(false,'inspect',candidate);
+    writeFileSync(join(dir('authority/rights'),files[0]!.rightsSha256),'synthetic fixture only');
     const target = cli(true,'inspect',candidate);
     const sign = (ok: boolean) => cli(ok,'sign',candidate,evidence,pem('release'),signed);
     sign(false);
@@ -120,6 +136,8 @@ test('isolated offline CLI, real packer and client verification with disposable 
     attest('build',target,p.build.map(success));
     attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true });
     attest('owner',target,{ authorized: true });
+    cli(false,'sign',candidate,evidence,pem('review'),signed);
+    expect(existsSync(signed)).toBe(false);
     sign(true);
     const prepare = (ok: boolean) => cli(ok,'prepare-feed',signed,evidence,feed);
     prepare(false);
@@ -129,12 +147,30 @@ test('isolated offline CLI, real packer and client verification with disposable 
     prepare(false);
     attest('matrix',frozen,p.matrix.map(success));
     expect(cli(true,'verify',signed,evidence)).toEqual(frozen);
+    policyPin = sha('untrusted');
+    prepare(false);
+    policyPin = p.pin;
+    const extra = join(signed,'install','local-api-key.json');
+    writeFileSync(extra,'synthetic-only');
+    prepare(false);
+    unlinkSync(extra);
+    const copy = join(base,'first install');
+    cpSync(join(signed,'install'),copy,{ recursive: true });
+    cli(true,'verify-install',signed,evidence,copy);
+    writeFileSync(join(copy,'AliasModeUpdate.exe'),'tampered');
+    cli(false,'verify-install',signed,evidence,copy);
+    if (process.platform === 'win32') {
+      const ads = join(signed,'install','AliasModePortable.exe') + ':extra';
+      writeFileSync(ads,'synthetic-only');
+      prepare(false);
+      unlinkSync(ads);
+    }
     for (const path of ['manifest.json.sig','installation.json','installation.json.sig','revocations.json.sig',
       next.manifest.package.fileName,'install/AliasModePortable.exe','install/aliasmode-cli.exe',
       'install/aliasmode-mcp.exe','install/AliasModeUpdate.exe']) {
       const full = join(signed,path), data = readFileSync(full);
       const corrupt = Buffer.from(data);
-      corrupt[corrupt.length-1] ^= 1;
+      corrupt[corrupt.length-1] = corrupt[corrupt.length-1]! ^ 1;
       put(full,corrupt);
       prepare(false);
       put(full,data);

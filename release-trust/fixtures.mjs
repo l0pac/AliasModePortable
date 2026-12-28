@@ -6,7 +6,10 @@ import { attestationDomain, bytes, detached, policy, repository, sha, subject } 
 export const put = (path, data) => writeFileSync(path, Buffer.isBuffer(data) ? data : bytes(data));
 export const revision = s => sha(s).slice(0, 40);
 export function fixture() {
-  const keys = {}, privateKeys = {};
+  /** @type {Record<string, string>} */
+  const keys = {};
+  /** @type {Record<string, import('node:crypto').KeyObject>} */
+  const privateKeys = {};
   for (const role of ['provenance','build','review','owner','matrix','release','revocation']) {
     const pair = generateKeyPairSync('ed25519');
     keys[role] = pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
