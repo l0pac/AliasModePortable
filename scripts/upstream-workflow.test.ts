@@ -18,8 +18,11 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('ref: ${{ github.sha }}');
     expect(source).toContain('persist-credentials: false');
     expect(source).toContain('ALIASMODE_FORK_CHANNEL: test-local');
-    expect(source).toContain('portable:build --managed --debug --record-tree');
-    expect(source).toContain('bun scripts/package-managed.ts $name $env:GITHUB_SHA');
+    expect(source).toContain("$args = @('--managed', '--debug', '--record-tree', '--output-name', $name)");
+    expect(source).toContain("if ('${{ inputs.slim }}' -ne 'false') { $args += '--slim' }");
+    expect(source).toContain('default: true');
+    expect(source).toContain("$packageArgs = @($name, $env:GITHUB_SHA)");
+    expect(source).toContain('& $bun scripts/package-managed.ts @packageArgs');
     expect(source).toContain('Get-FileHash');
     expect(source).toContain('GITHUB_STEP_SUMMARY');
     expect(source).toContain('actions/upload-artifact@v7');
@@ -30,14 +33,15 @@ describe('upstream automation trust boundary', () => {
   test('only the fork push signer has write permissions and it verifies the exact raw artifact', () => {
     const manual = workflow('ci.yml').split('  portable_test_zip:\n    name:')[1]!.split('\n  ubuntu:')[0]!;
     const push = workflow('portable-test-local.yml');
-    expect(push).toContain('push:\n    branches: [feat/portable-launcher]');
-    expect(push).not.toMatch(/workflow_call|workflow_dispatch|pull_request|secrets\./);
+    expect(push).toContain('push:\n    branches: [main, feat/portable-launcher]');
+    expect(push).toContain('workflow_dispatch:');
+    expect(push).not.toMatch(/workflow_call|pull_request|secrets\./);
     const [builder, signer] = push.split('\n  attest:\n');
     for (const caller of [manual, builder!]) {
       expect(caller).toContain('uses: ./.github/workflows/portable-package.yml');
       expect(caller).not.toContain(': write');
     }
-    expect(signer).toContain("github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && github.ref == 'refs/heads/feat/portable-launcher'");
+    expect(signer).toContain("github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/portable-launcher')");
     expect(signer).toContain('needs: package');
     expect(signer).toContain('runs-on: ubuntu-latest');
     expect(signer!.match(/[\w-]+: write/g)).toEqual(['id-token: write', 'attestations: write']);
@@ -50,6 +54,26 @@ describe('upstream automation trust boundary', () => {
       '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/portable-test-local.yml"', '--signer-digest "$GITHUB_SHA"']) {
       expect(signer).toContain(binding);
     }
+  });
+
+  test('PR portable workflow keeps the original Windows check and also verifies Slim with baseline Bun', () => {
+    const source = workflow('portable.yml');
+    expect(source).toContain('pull_request:');
+    expect(source).toContain('ref: ${{ github.sha }}');
+    expect(source).toContain('node scripts/verify-tracked.mjs $env:GITHUB_SHA');
+    expect(source).toContain('node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo');
+    expect(source).toContain('bun-windows-x64-baseline.zip');
+    expect(source).toContain('23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be');
+    expect(source).toContain('if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH)');
+    expect(source).toContain('bun run portable:build --debug');
+    expect(source).toContain('pwsh -NoProfile -File scripts/test-portable.ps1');
+    expect(source).toContain('bun run portable:build --managed --slim --debug --record-tree --output-name $name');
+    expect(source).toContain('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim');
+    expect(source).toContain('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked"');
+    expect(source.indexOf('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim'))
+      .toBeLessThan(source.indexOf('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked"'));
+    expect(source).toContain('GIT_CONFIG_KEY_0: core.autocrlf');
+    expect(source).toContain('GIT_CONFIG_VALUE_0: "false"');
   });
 
   test('import retries use an ancestor Git object and never checkout existing import content', () => {
@@ -95,6 +119,17 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('runs-on: windows-2022');
     expect(source).toContain('contents/UPSTREAM_IMPORT.json?ref=$head');
     expect(source).toContain('repos/$head_repo/git/commits/$head');
+    expect(source).toContain('repos/$head_repo/git/trees/$tree');
+    expect(source).toContain("metadata_count=\"$(jq -er 'length' <<< \"$metadata_entries\")\"");
+    expect(source).toContain('if [[ "$metadata_count" == 1 ]]; then');
+    expect(source).toContain("jq -e '.truncated == false and (.tree | type == \"array\")'");
+    expect(source).toContain("metadata_entries=\"$(jq -c '[.tree[] | select(.path == \"UPSTREAM_IMPORT.json\")]'");
+    expect(source).toContain(".[0].type == \"blob\" and .[0].mode == \"100644\"");
+    expect(source).toContain("(.baseSha | test(\"^[0-9a-f]{40}$\"))");
+    expect(source).toContain("(.patchHashes | type == \"array\" and all(.[];");
+    expect(source).toContain("Invalid or ambiguous UPSTREAM_IMPORT.json metadata.");
+    expect(source).toContain("Duplicate UPSTREAM_IMPORT.json tree entries.");
+    expect(source).toContain("Cannot safely inspect the merge commit tree.");
     expect(source).toContain('[[ "$branch" =~ ^upstream-import/');
     expect(source).toContain('.upstreamRepository == "aliasmode/aliasmode"');
     expect(source).toContain('if-no-files-found: error');

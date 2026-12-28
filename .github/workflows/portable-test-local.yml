@@ -1,20 +1,22 @@
 name: Portable test-local Windows x64
 on:
   push:
-    branches: [feat/portable-launcher]
+    branches: [main, feat/portable-launcher]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   package:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/portable-package.yml
     permissions:
       contents: read
 
   attest:
     needs: package
-    if: github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && github.ref == 'refs/heads/feat/portable-launcher'
+    if: github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/portable-launcher')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

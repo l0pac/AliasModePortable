@@ -47,10 +47,29 @@ jobs:
           commit="$(gh api "repos/$head_repo/git/commits/$head")"
           parents="$(jq -er '.parents | length' <<< "$commit")"
           if [[ "$parents" == 2 ]]; then
-            metadata="$(gh api "repos/$head_repo/contents/UPSTREAM_IMPORT.json?ref=$head")"
-            payload="$(jq -er '.content' <<< "$metadata" | base64 -d)"
-            if jq -e '.schema == 1 and .upstreamRepository == "aliasmode/aliasmode"' <<< "$payload" >/dev/null; then
+            tree="$(jq -er '.tree.sha' <<< "$commit")"
+            tree_contents="$(gh api "repos/$head_repo/git/trees/$tree")"
+            jq -e '.truncated == false and (.tree | type == "array")' <<< "$tree_contents" >/dev/null || {
+              echo 'Cannot safely inspect the merge commit tree.' >&2
+              exit 1
+            }
+            metadata_entries="$(jq -c '[.tree[] | select(.path == "UPSTREAM_IMPORT.json")]' <<< "$tree_contents")"
+            metadata_count="$(jq -er 'length' <<< "$metadata_entries")"
+            if [[ "$metadata_count" == 1 ]]; then
+              jq -e '.[0].type == "blob" and .[0].mode == "100644"' <<< "$metadata_entries" >/dev/null || {
+                echo 'Ambiguous UPSTREAM_IMPORT.json tree entry.' >&2
+                exit 1
+              }
+              metadata="$(gh api "repos/$head_repo/contents/UPSTREAM_IMPORT.json?ref=$head")"
+              payload="$(jq -er '.content' <<< "$metadata" | base64 -d)"
+              jq -e '.schema == 1 and .upstreamRepository == "aliasmode/aliasmode" and (.upstreamTag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")) and (.upstreamSha | test("^[0-9a-f]{40}$")) and (.baseSha | test("^[0-9a-f]{40}$")) and (.patchHashes | type == "array" and all(.[]; (.name | type == "string") and (.sha256 | test("^[0-9a-f]{64}$"))))' <<< "$payload" >/dev/null || {
+                echo 'Invalid or ambiguous UPSTREAM_IMPORT.json metadata.' >&2
+                exit 1
+              }
               echo 'Upstream import PRs are test-only and cannot target main.'
+              exit 1
+            elif [[ "$metadata_count" != 0 ]]; then
+              echo 'Duplicate UPSTREAM_IMPORT.json tree entries.' >&2
               exit 1
             fi
           fi

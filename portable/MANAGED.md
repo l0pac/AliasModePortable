@@ -6,21 +6,21 @@ Push ZIP по умолчанию собирается с `--slim`: Firefox и д
 
 ## Тестовый ZIP без ключей
 
-Каждый push в `feat/portable-launcher` автоматически запускает workflow **Portable test-local Windows x64**. После успешной сборки скачайте ZIP из **Artifacts** и сравните `Get-FileHash .\имя.zip -Algorithm SHA256` со значением в **Summary**. Срок хранения - 7 дней. Канал `test-local` не получает подписанные обновления.
+Push в `main` или `feat/portable-launcher` форка автоматически запускает workflow **Portable test-local Windows x64** и собирает Slim ZIP. После успешной сборки скачайте ZIP из **Artifacts** и сравните `Get-FileHash .\имя.zip -Algorithm SHA256` со значением в **Summary**. Срок хранения - 7 дней. Канал `test-local` не получает автоматических или автоподписанных обновлений.
 
-Только для push в эту ветку форка `l0pac/AliasModePortable` отдельная задача GitHub подписывает происхождение точного ZIP. Сверьте полный SHA коммита с ожидаемым в GitHub и проверьте скачанный файл через GitHub CLI в PowerShell до распаковки.
+Только для push в `main` и `feat/portable-launcher` форка `l0pac/AliasModePortable` отдельная задача GitHub подписывает происхождение точного ZIP. Сверьте полный SHA коммита с ожидаемым в GitHub и проверьте скачанный файл через GitHub CLI в PowerShell до распаковки.
 
 ```powershell
 $sha = 'полный SHA коммита из GitHub'
 if ($sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Укажите полный SHA' }
 $zip = "AliasModePortable-x64-$($sha.Substring(0,12)).zip"
-gh attestation verify $zip --repo l0pac/AliasModePortable --source-digest $sha --source-ref refs/heads/feat/portable-launcher --signer-workflow l0pac/AliasModePortable/.github/workflows/portable-test-local.yml --signer-digest $sha
+gh attestation verify $zip --repo l0pac/AliasModePortable --source-digest $sha --source-ref refs/heads/main --signer-workflow l0pac/AliasModePortable/.github/workflows/portable-test-local.yml --signer-digest $sha
 if ($LASTEXITCODE) { throw 'Происхождение ZIP не подтверждено' }
 ```
 
 Это подпись происхождения тестового ZIP. Она не подписывает EXE через Authenticode, не создаёт ключей автообновления и не подтверждает [права на распространение](LICENSING.md).
 
-Для ручной сборки без подписи в **Client CI** выберите ветку `feat/portable-launcher` и включите `portable_test_zip`. Оба запуска используют общий workflow сборки `portable-package.yml` с правами только на чтение.
+Для ручной сборки без подписи запустите **Portable test-local Windows x64** через **Actions → Run workflow** и выберите `main`. Эта сборка использует общий `portable-package.yml` с правами только на чтение. Ручной запуск на других ветках не собирает пакет.
 
 Распакуйте ZIP один раз в новую пустую папку на NTFS, например `C:\AMTest`. Запустите корневой `AliasModePortable.exe`. Используйте только вымышленный профиль. Не смешивайте файлы с другой установкой.
 
