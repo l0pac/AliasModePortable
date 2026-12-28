@@ -1,6 +1,7 @@
 /** Shared with the migration sidecar. Keep updater and installer detection
  * code out of the signed app payload. */
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ProfileStore } from "../store.ts";
@@ -9,6 +10,15 @@ import { ALIASMODE_VERSION as current } from "../version.ts";
 import { ImportError } from "./import.ts";
 
 export const legacy = "0.1.0-beta.80";
+export const baseline = "0.1.0-beta.81";
+export const importSchemaFile = "playwright/agent/import-schema.json";
+
+// Generated from the application's actual store at build time. The signed
+// file list covers this descriptor without changing launcher protocol 2.
+export function importSchemaDescriptor() {
+  const profiles = createHash("sha256").update(ProfileStore.referenceSchema()).digest("hex");
+  return JSON.stringify({ schema: 1, profiles });
+}
 
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new ImportError(reason);
@@ -16,9 +26,9 @@ function check(ok: unknown, reason: string): asserts ok {
 
 // No SQLite open on the original, even for preview. Opening a WAL-mode file
 // read-only can still create -shm. Only change the in-memory journal flags.
-export function inspectDatabaseImage(data: string, version: string, image: Buffer) {
-  const old = version === legacy && current === "0.1.0-beta.81";
-  check(old || version === current, "Unsupported source version. Expected beta.80 or beta.81.");
+export function inspectDatabaseImage(data: string, version: string, image: Buffer, compatible = current) {
+  const old = version === legacy;
+  check(old || version === baseline || version === compatible, "Unsupported source version.");
   check(image.length >= 100 && image.length <= 512 * 1024 * 1024, "Invalid or oversized profile database.");
   check(image[18] === image[19] && (image[18] === 1 || image[18] === 2), "Invalid SQLite format.");
   image[18] = image[19] = 1;

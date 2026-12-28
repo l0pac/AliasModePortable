@@ -1,4 +1,4 @@
-import { inspectDatabaseImage } from "./import-schema.ts";
+import { inspectDatabaseImage, legacy } from "./import-schema.ts";
 import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
@@ -53,13 +53,13 @@ function sourcePath(root: string, from: string) {
   return source;
 }
 
-export function checkDatabase(data: string, version: string) {
+export function checkDatabase(data: string, version: string, compatible = current) {
   const config = parseAppConfig(JSON.parse(fs.readSmallFile(join(data, "config.json"), 1024 * 1024).toString()));
   check(config.mode === "local", "Only Local profiles are supported.");
   const file = join(data, database);
   const bytes = fs.plain(file, false);
   check(bytes >= 100 && bytes <= 512 * 1024 * 1024, "Invalid or oversized profile database.");
-  return inspectDatabaseImage(data, version, readFileSync(file));
+  return inspectDatabaseImage(data, version, readFileSync(file), compatible);
 }
 
 type Entry = { path: string; size: number; hash: string | null; modified: number; ino: string };
@@ -120,7 +120,7 @@ function snapshot(source: string, skipKey: boolean, info?: Preview) {
 }
 
 export function withSource<T>(root: string, candidate: Candidate, skipKey: boolean, scan: Scan,
-  run: (source: Source) => T, info?: Preview) {
+  run: (source: Source) => T, info?: Preview, compatible = current) {
   const source = sourcePath(root, candidate.from);
   if (info) info.localApiKey = readdirSync(source).some(n => n.toLowerCase() === key);
   const closed = () => assertClosed(source, scan(), root);
@@ -131,7 +131,7 @@ export function withSource<T>(root: string, candidate: Candidate, skipKey: boole
   const release = openSource(file, true);
   try {
     const before = snapshot(source, skipKey, info);
-    const ids = checkDatabase(source, candidate.version);
+    const ids = checkDatabase(source, candidate.version, compatible);
     const verify = () => {
       closed();
       check(sourcePath(root, candidate.from) === source &&
@@ -152,10 +152,10 @@ export function withSource<T>(root: string, candidate: Candidate, skipKey: boole
         }
         check(JSON.stringify(contents(entries(data, false))) === JSON.stringify(contents(before.items)),
           "Import copy verification failed.");
-        checkDatabase(data, candidate.version);
+        checkDatabase(data, candidate.version, compatible);
       },
       verifyCopy(data) {
-        const keep = (items: Entry[]) => contents(items.filter(e => candidate.version === current || e.path !== database));
+        const keep = (items: Entry[]) => contents(items.filter(e => candidate.version !== legacy || e.path !== database));
         check(JSON.stringify(keep(entries(data, false))) === JSON.stringify(keep(before.items)) &&
           JSON.stringify(checkDatabase(data, current)) === JSON.stringify(ids), "Imported data changed during migration.");
       },

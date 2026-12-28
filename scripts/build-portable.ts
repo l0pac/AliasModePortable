@@ -6,6 +6,7 @@ import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepa
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
 import { initialize } from "../portable/managed.ts";
+import { importSchemaDescriptor, importSchemaFile } from "../portable/import-schema.ts";
 import { compileUpdater, managedBuildTrust } from "../portable/update/compile.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "../portable/update/contract.ts";
 
@@ -63,6 +64,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
   const agent = join(runtime, "agent");
   const host = join(agent, "mcp-host.mjs");
   if (managed) {
+    writeFileSync(join(app, importSchemaFile), importSchemaDescriptor(), { flag: "wx" });
     copy(join(target, "examples", "managed_host.dll"), join(agent, "managed-host.node"));
     const guard = await Bun.build({
       entrypoints: [join(repo, "portable", "managed-host.ts")],

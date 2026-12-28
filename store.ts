@@ -41,33 +41,37 @@ export class ProfileStore {
   }
 
   static matchesImportSchema(copy: Database, beta80: boolean, strict = true): boolean {
+    return ProfileStore.schema(copy, strict) === ProfileStore.referenceSchema(beta80, strict);
+  }
+
+  private static schema(db: Database, strict: boolean) {
     // Older stores upgraded by the app can have a different physical column order.
     // Include generated columns, table kind, rowid mode, defaults and key constraints.
-    function schema(db: Database) {
-      const tables = db.query(`
-        SELECT t.name, t.type, t.wr, t.strict, c.name, c.type, c."notnull", c.dflt_value, c.pk, c.hidden
-        FROM pragma_table_list AS t LEFT JOIN pragma_table_xinfo(t.name, 'main') AS c
-        WHERE t.schema = 'main' AND t.name NOT GLOB 'sqlite_*'
-        ORDER BY t.name, c.name
-      `).values();
-      const objects = db.query(`
-        SELECT type, name, tbl_name, sql FROM main.sqlite_schema
-        WHERE type <> 'table' ORDER BY type, name
-      `).values();
-      // These schemas have simple comma-separated declarations. Also compare
-      // constraints and collations that table_xinfo does not expose.
-      const definitions = strict ? db.query<{ sql: string }, []>(
-        "SELECT sql FROM sqlite_schema WHERE type='table' ORDER BY name"
-      ).all().map(({ sql }) => sql.replace(/\s+/g, " ").split("(").map((part, i) =>
-        i ? part.replace(/\)$/, "").split(",").map(s => s.trim()).sort() : part)) : [];
-      return JSON.stringify([tables, objects, definitions]);
-    }
+    const tables = db.query(`
+      SELECT t.name, t.type, t.wr, t.strict, c.name, c.type, c."notnull", c.dflt_value, c.pk, c.hidden
+      FROM pragma_table_list AS t LEFT JOIN pragma_table_xinfo(t.name, 'main') AS c
+      WHERE t.schema = 'main' AND t.name NOT GLOB 'sqlite_*'
+      ORDER BY t.name, c.name
+    `).values();
+    const objects = db.query(`
+      SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+      WHERE type <> 'table' ORDER BY type, name
+    `).values();
+    // These schemas have simple comma-separated declarations. Also compare
+    // constraints and collations that table_xinfo does not expose.
+    const definitions = strict ? db.query<{ sql: string }, []>(
+      "SELECT sql FROM sqlite_schema WHERE type='table' ORDER BY name"
+    ).all().map(({ sql }) => sql.replace(/\s+/g, " ").split("(").map((part, i) =>
+      i ? part.replace(/\)$/, "").split(",").map(s => s.trim()).sort() : part)) : [];
+    return JSON.stringify([tables, objects, definitions]);
+  }
 
+  static referenceSchema(beta80 = false, strict = true): string {
     const reference = new ProfileStore(":memory:");
     try {
       // f2afd2174 -> beta.81 added exactly these two nullable columns.
       if (beta80) reference.db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
-      return schema(copy) === schema(reference.db);
+      return ProfileStore.schema(reference.db, strict);
     } finally {
       reference.close();
     }

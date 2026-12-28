@@ -7,7 +7,10 @@ import {
 import { join, resolve } from "node:path";
 import { checkCandidate } from "../candidate.ts";
 import { ALIASMODE_VERSION } from "../../version.ts";
-import { journal, pointer, pendingWrites } from "../managed-contract.ts";
+import { journal, pointer, pendingWrites, launchContext } from "../managed-contract.ts";
+import { importSchemaDescriptor, importSchemaFile } from "../import-schema.ts";
+import { managedImport, recoverImport } from "./import-transaction.ts";
+import { ProfileStore } from "../../store.ts";
 import { marker } from "../layout.ts";
 import managedMarker from "../managed-marker.json";
 import { decode, encode, type Operation, type Phase } from "./operation.ts";
@@ -268,15 +271,16 @@ test("probe job stops its entire tree before returning, including a child holdin
 
 // Faults are injected from the test process at the real filesystem boundary.
 // No mock switches in the compiled updater. Synthetic PE files never execute.
-function signedFixture() {
+function signedFixture(appVersion = ALIASMODE_VERSION, schema?: string) {
   const parent = resolve(import.meta.dir, "../../target");
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, "fault-"));
   roots.push(dir);
   const keys = createEphemeralTrust();
-  const client = buildSyntheticCleanManagedRoot(dir);
+  const client = buildSyntheticCleanManagedRoot(dir, appVersion);
+  if (schema) writeFileSync(join(client.appDir, importSchemaFile), schema);
   const root = client.root;
-  const descriptor = { channel: TEST_CHANNEL, appVersion: "0.1.0-beta.81", forkBuild: 2,
+  const descriptor = { channel: TEST_CHANNEL, appVersion, forkBuild: 2,
     gitRevision: TEST_GIT_SHA, publishedAt: TEST_NOW_ISO, minRevocationSequence: 1 };
   const outputDir = join(dir, "bundle");
   const packed = packManagedRelease({ sourceManagedRoot: root, outputDir, ...descriptor,
@@ -299,6 +303,42 @@ function signedFixture() {
     ...revocations(1), trust: keys.trust, nowMs: TEST_NOW_MS };
   return { root, opts, revocations, client, descriptor, keys };
 }
+
+test.each(["same", "unknown", "missing"])("signed synthetic successor import schema %s", kind => {
+  const version = "1.0.0-test.123";
+  const { root, client, opts, descriptor } = signedFixture(version,
+    kind === "same" ? importSchemaDescriptor() : kind === "unknown" ? '{"schema":2}' : undefined);
+  const report = verifyUpdatePackageAndAdvanceRevocationFloor(opts);
+  writeFileSync(join(client.appDir, FORK_RELEASE_FILE), JSON.stringify(buildForkReleaseIdentity(descriptor)));
+  writeFileSync(join(client.appDir, "..", originFile), packageOrigin(report));
+  writeFileSync(join(root, "AliasModeUpdate.exe"), "helper");
+  const from = join(root, "../source");
+  mkdirSync(join(from, "profiles"), { recursive: true });
+  new ProfileStore(join(from, "profiles.sqlite")).close();
+  writeFileSync(join(from, "config.json"), '{"version":1,"mode":"local"}');
+  const saved = new Map(["ALIASMODE_PORTABLE_RUN", "ALIASMODE_PORTABLE_APP", "ALIASMODE_PORTABLE_DATA"]
+    .map(name => [name, process.env[name]]));
+  try {
+    for (const name of saved.keys()) delete process.env[name];
+    launchContext(inspectInstalledManagedRoot(root, opts.trust), true);
+    const run = () => managedImport(root, ["--from", from, "--version", ALIASMODE_VERSION],
+      () => ({ records: [], incomplete: false }), opts.trust);
+    const before = treeHash(root);
+    expect(recoverImport(root, opts.trust)).toBe("idle");
+    if (kind === "same") {
+      expect(run()).toMatchObject({ imported: 0 });
+      const { data } = inspectInstalledManagedRoot(root, opts.trust);
+      expect(JSON.parse(readFileSync(join(data, "import-manifest.json"), "utf8")).to).toBe(version);
+    } else {
+      expect(run).toThrow("Unsupported destination");
+      expect(treeHash(root)).toBe(before);
+    }
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+});
 
 function savedPackage() {
   const { root, opts, revocations, client, descriptor, keys } = signedFixture();

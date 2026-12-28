@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ALIASMODE_VERSION } from "../../version.ts";
+import { baseline, importSchemaDescriptor, importSchemaFile } from "../import-schema.ts";
 import { legacy, parseImport, refusal, withSource, type Preview, type Scan, type Source } from "../import-source.ts";
 import { ImportError } from "../import.ts";
 import { marker } from "../layout.ts";
@@ -69,10 +70,12 @@ function paths(root: string, tx: Transaction) {
 function checkRelease(installed: InstalledManagedState, trust: Trust) {
   const { root, app, pair, origin, appVersion, forkBuild, revocationFloor } = installed;
   valid(readdirSync(pair).sort().join("/") === "app/data/" + originFile);
-  valid(appVersion === ALIASMODE_VERSION);
   for (const name of ["gate.lock", "access.lock", "session.lock"]) valid(fs.plain(join(root, name), false) === 0);
   fs.plain(join(root, "AliasModeUpdate.exe"), false);
-  if (origin) treeHash(app, origin.manifest);
+  if (origin) {
+    valid(origin.manifest.appVersion === appVersion && origin.manifest.forkBuild === forkBuild);
+    treeHash(app, origin.manifest);
+  }
   if (floor(root) === null) return;
   valid(trust);
   const { list } = verifyPersistedBaseline(fs.readSmallFile(join(root, REVOCATION_STATE_FILE), MAX_STATE_BYTES), trust);
@@ -84,6 +87,19 @@ function checkRelease(installed: InstalledManagedState, trust: Trust) {
     valid(!list.revokedKeys.length && !list.revokedReleases.some(rule =>
       (rule.forkBuild === undefined || rule.forkBuild === forkBuild) &&
       (rule.appVersion === undefined || rule.appVersion === appVersion)));
+  }
+}
+
+// Recovery depends on durable pair identity, never on a migration adapter.
+// Only a new import needs a known target schema. Older beta.81 packages
+// predate the descriptor. A different target must carry a signed match.
+function checkImportSchema({ app, appVersion, origin }: InstalledManagedState) {
+  const descriptor = join(app, importSchemaFile);
+  const known = '{"schema":1,"profiles":"9dba5353c3b354d8c0b9a1cdc18cf27dce74334be3d3399b21154cde3e282eeb"}';
+  if (importSchemaDescriptor() !== known ||
+      (!origin && appVersion !== ALIASMODE_VERSION) ||
+      (fs.exists(descriptor) ? fs.readSmallFile(descriptor, 512).toString() !== known : appVersion !== baseline)) {
+    throw new ImportError("Unsupported destination profile schema.");
   }
 }
 
@@ -283,7 +299,7 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     const data = join(staged, "data");
     source.copy(data);
     if (source.version === legacy) {
-      runProbe(p.scratch, "aliasmode-cli.exe", ["__portable-migrate", ALIASMODE_VERSION], 42);
+      runProbe(p.scratch, "aliasmode-cli.exe", ["__portable-migrate", installed.appVersion], 42);
       verifyReleasedWorkspace(p.scratch);
     }
     source.verifyCopy(data);
@@ -291,7 +307,7 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     if (fs.exists(join(data, "tmp"))) valid(!readdirSync(join(data, "tmp")).length);
     const appSha256 = treeHash(installed.app);
     const summary = JSON.stringify({
-      schema: 1, from: source.version, to: ALIASMODE_VERSION, entries: source.count, bytes: source.bytes,
+      schema: 1, from: source.version, to: installed.appVersion, entries: source.count, bytes: source.bytes,
       profiles: source.profiles, keySkipped: source.keySkipped, sourceSha256: source.digest,
       dataSha256: treeHash(data), appSha256, originSha256: hashFileOnDisk(join(pair, originFile)),
     });
@@ -325,6 +341,7 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
     const installed = inspectInstalledManagedRoot(root, trust);
     launchContext(installed, false);
     checkRelease(installed, trust);
+    checkImportSchema(installed);
     idleUndo(root, installed.activeKey);
     if (preview) {
       return candidates.map(candidate => {
@@ -334,7 +351,7 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
           withSource(root, candidate, skipKey, scan, source => {
             checkDestination(installed, source);
             source.verify();
-          }, info);
+          }, info, installed.appVersion);
         } catch (error) { info.reason = refusal(error); }
         return info;
       });
@@ -344,7 +361,7 @@ export function managedImport(root: string, args: string[], scan: Scan, trust: T
       return withSource(root, candidates[0]!, skipKey, scan, source => {
         activate(installed, source, trust);
         return { imported: source.profiles, version: source.version };
-      });
+      }, undefined, installed.appVersion);
     } catch (error) {
       if (!importPendingAt(root)) report(root, "refused", refusal(error));
       throw error;
