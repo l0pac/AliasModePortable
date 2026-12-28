@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
 function makeRepo(path: string) {
@@ -17,7 +18,7 @@ function cloneRepo(source: string, destination: string) {
 function importer(root: string, upstream: string) {
   return spawnSync(process.execPath, ['scripts/upstream-import.mjs', root, 'v1.2.3-beta.1'], {
     cwd: process.cwd(), encoding: 'utf8', windowsHide: true,
-    env: { ...process.env, ALIASMODE_UPSTREAM_REPOSITORY: upstream },
+    env: { ...process.env, ALIASMODE_TEST_UPSTREAM: '1', ALIASMODE_UPSTREAM_REPOSITORY: pathToFileURL(upstream).href },
   });
 }
 
@@ -106,6 +107,41 @@ describe('isolated upstream import', () => {
       writeFileSync(join(workflowUpstream, '.github', 'workflows', 'evil workflow.yml'), 'name: imported');
       git(workflowUpstream, 'add', '.'); git(workflowUpstream, 'commit', '-m', 'upstream'); git(workflowUpstream, 'tag', 'v1.2.3-beta.1');
       const workflow = importer(workflowBase, workflowUpstream); expect(workflow.status).not.toBe(0); expect(workflow.stderr).toContain('workflow');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('blocks a retry base outside trusted main history and any imported .github path', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-trust-'));
+    try {
+      const base = join(dir, 'base'), upstream = join(dir, 'upstream'); makeRepo(base);
+      writeFileSync(join(base, 'base.txt'), 'trusted'); git(base, 'add', '.'); git(base, 'commit', '-m', 'trusted main');
+      const trusted = git(base, 'rev-parse', 'HEAD');
+      writeFileSync(join(base, 'base.txt'), 'untrusted branch'); git(base, 'commit', '-am', 'untrusted');
+      const untrusted = git(base, 'rev-parse', 'HEAD');
+      git(base, 'checkout', '--detach', trusted);
+      cloneRepo(base, upstream);
+      writeFileSync(join(upstream, 'source.txt'), 'source payload'); git(upstream, 'add', '.'); git(upstream, 'commit', '-m', 'upstream'); git(upstream, 'tag', 'v1.2.3-beta.1');
+      const rejected = spawnSync(process.execPath, ['scripts/upstream-import.mjs', base, 'v1.2.3-beta.1', untrusted], {
+        cwd: process.cwd(), encoding: 'utf8', windowsHide: true,
+        env: { ...process.env, ALIASMODE_TEST_UPSTREAM: '1', ALIASMODE_UPSTREAM_REPOSITORY: pathToFileURL(upstream).href },
+      });
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.stderr).toContain('trusted main history');
+      expect(git(base, 'rev-parse', 'HEAD')).toBe(trusted);
+      git(base, 'update-ref', 'refs/heads/upstream-import/v1.2.3-beta.1', untrusted);
+      const mismatchedRetry = importer(base, upstream);
+      expect(mismatchedRetry.status).not.toBe(0);
+      expect(mismatchedRetry.stderr).toContain('Existing import ref differs');
+
+      const githubBase = join(dir, 'github-base'), githubUpstream = join(dir, 'github-upstream');
+      makeRepo(githubBase); writeFileSync(join(githubBase, 'base.txt'), 'trusted'); git(githubBase, 'add', '.'); git(githubBase, 'commit', '-m', 'trusted main');
+      cloneRepo(githubBase, githubUpstream);
+      mkdirSync(join(githubUpstream, '.github', 'notes'), { recursive: true });
+      writeFileSync(join(githubUpstream, '.github', 'notes', 'not-a-workflow.txt'), 'untrusted automation metadata');
+      git(githubUpstream, 'add', '.'); git(githubUpstream, 'commit', '-m', 'github change'); git(githubUpstream, 'tag', 'v1.2.3-beta.1');
+      const githubChange = importer(githubBase, githubUpstream);
+      expect(githubChange.status).not.toBe(0);
+      expect(githubChange.stderr).toContain('.github');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

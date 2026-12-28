@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Find published upstream beta tag
@@ -26,29 +26,39 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           tag="$(curl -fsSL --max-time 30 'https://api.github.com/repos/aliasmode/aliasmode/releases?per_page=100' | jq -er '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")))] | sort_by(.published_at) | last | .tag_name')"
           test -n "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Reuse the pinned base on retry
+      - name: Resolve retry base without checking out candidate content
+        id: retry
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
+          remote_ref="refs/heads/upstream-import/$TAG"
           ref="refs/remotes/origin/upstream-import/$TAG"
-          git fetch --no-tags origin "refs/heads/upstream-import/$TAG:$ref" 2>/dev/null || true
-          if git show-ref --verify --quiet "$ref"; then
+          if git ls-remote --exit-code --heads origin "$remote_ref" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$remote_ref:$ref"
             base="$(git rev-parse "$ref^1")"
-            git checkout --detach "$base"
+            test "$(git cat-file -t "$base")" = commit
+            git merge-base --is-ancestor "$base" "$GITHUB_SHA"
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then echo 'Cannot determine whether an import already exists' >&2; exit "$status"; fi
+            base="$GITHUB_SHA"
           fi
+          echo "base_sha=$base" >> "$GITHUB_OUTPUT"
       - name: Build source-only import objects
         id: import
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
+          BASE_SHA: ${{ steps.retry.outputs.base_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" > "$RUNNER_TEMP/import.json"
+          node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$BASE_SHA" > "$RUNNER_TEMP/import.json"
           echo "import_sha=$(jq -r '.importSha' "$RUNNER_TEMP/import.json")" >> "$GITHUB_OUTPUT"
       - name: Create exact candidate bundle
         env:
@@ -113,7 +123,14 @@ jobs:
           test "$(git rev-parse "$sha^1")" = "$(jq -r '.baseSha' "$result")"
           test "$(git rev-parse "$sha^2")" = "$(jq -r '.upstreamSha' "$result")"
           git show "$sha:UPSTREAM_IMPORT.json" | jq -e --arg tag "$tag" --arg upstream "$(jq -r '.upstreamSha' "$result")" --arg base "$(jq -r '.baseSha' "$result")" '.upstreamTag == $tag and .upstreamSha == $upstream and .baseSha == $base' >/dev/null
-          test -z "$(git diff-tree --no-commit-id -r --name-only -z "$sha^1" "$sha" | tr -d '\000' | grep -E '(^|/)\.github/workflows/' || true)"
+          paths="$RUNNER_TEMP/import-paths.nul"
+          git diff-tree --no-commit-id -r --name-only -z "$sha^1" "$sha" > "$paths"
+          while IFS= read -r -d '' path; do
+            if [[ "$path" == .github || "$path" == .github/* ]]; then
+              echo "Imported .github path is forbidden: $path" >&2
+              exit 1
+            fi
+          done < "$paths"
           branch="upstream-import/$tag"
           git push origin "$sha:refs/heads/$branch"
           if ! gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
