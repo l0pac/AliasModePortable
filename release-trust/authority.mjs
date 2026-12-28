@@ -215,7 +215,20 @@ export function validateEvidence(p,dir,role,target,raw) {
     case 'provenance':
       matches({ ...o, base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
       return history(dir,o);
-    case 'build': return passed(a.result,p.build,dir);
+    case 'build': {
+      passed(a.result,p.build,dir);
+      // Optional for historical/offline policies. Mandatory for publication.
+      const row = a.result.find(r => r.name === 'release-profile-and-ci');
+      if (row) {
+        const log = small(join(dir,'logs',row.logSha256));
+        const { buildLogSha256, ciLogSha256 } = parse(log);
+        check(sha(log) === row.logSha256 && log.equals(bytes({ schema: 1, subject: target,
+          managed: true, profile: 'release', ciHead: p.revision, requiredChecks: 'passed', buildLogSha256, ciLogSha256 })) &&
+          buildLogSha256 !== ciLogSha256,'Не подтверждён профиль release или CI');
+        for (const id of [buildLogSha256,ciLogSha256]) record(join(dir,'logs'),id);
+      }
+      return;
+    }
     case 'runtime': {
       exact(a.result,'manifestSha256 clientSha256 roots checks');
       matches({ manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)), roots: p.roots,

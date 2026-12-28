@@ -24,9 +24,7 @@ export function disjoint(...paths) {
 
 // Node cannot enumerate NTFS streams. Only start the host-pinned PowerShell 7
 // from Program Files. No shell, profile, interpolated script or candidate cwd.
-export function preflight(inputs, output) {
-  const paths = inputs.map(([path]) => path);
-  if (output != null) paths.push(output);
+export function localPaths(paths) {
   for (const path of paths) {
     check(isAbsolute(path) && resolve(path) === path, 'Требуется канонический абсолютный путь');
     if (process.platform === 'win32') {
@@ -38,6 +36,12 @@ export function preflight(inputs, output) {
     }
   }
   disjoint(...paths);
+}
+
+export function preflight(inputs, output) {
+  const paths = inputs.map(([path]) => path);
+  if (output != null) paths.push(output);
+  localPaths(paths);
   checkStreams(paths.slice(0,inputs.length),output ? [dirname(resolve(output))] : []);
   for (const [path,dir] of inputs) physical(path,dir);
   if (output != null) {

@@ -6,7 +6,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
   rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_CHANNEL, TEST_NOW_ISO } from '../portable/update/test-fixtures.ts';
+import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_NOW_ISO } from '../portable/update/test-fixtures.ts';
 import { buildForkReleaseIdentity, buildRevocationList } from '../portable/update/contract.ts';
 import { packManagedRelease } from '../portable/update/release.ts';
 import { parseAndValidateTrustConfig } from '../portable/update/trust.ts';
@@ -53,13 +53,15 @@ test('isolated offline CLI, real packer and client verification with disposable 
       const pem = (role: string) => join(base,prefix,role+'.pem');
       for (const [role,key] of Object.entries(privateKeys)) writeFileSync(pem(role),key.export({ type: 'pkcs8', format: 'pem' }));
       input.minSequence = input.client.minRevocationSequence = i+1;
+      input.channel = input.client.channel = 'beta';
+      Object.assign(input,{ extraBuild: ['release-profile-and-ci'] });
       const future = cases[i+1];
       if (future) {
         for (const role of ['release','revocation']) input.client.keys.push(clientKey(future.input.keys,role));
         input.client.keys.sort((a,b) => a.keyId.localeCompare(b.keyId));
       }
       const reason = { revokedAt: issuedAt, reason: 'fixture' };
-      const list = buildRevocationList({ channel: TEST_CHANNEL, sequence: i+1, issuedAt, expiresAt,
+      const list = buildRevocationList({ channel: input.channel, sequence: i+1, issuedAt, expiresAt,
         revokedKeys: i === 2 ? [{ keyId: clientKey(cases[1]!.input.keys,'release').keyId, ...reason }] : [],
         revokedReleases: i === 2 ? [{ forkBuild: 2, ...reason }] : [] });
       put(join(authority,'revocations.json'),list);
@@ -78,11 +80,19 @@ test('isolated offline CLI, real packer and client verification with disposable 
       }
       const appVersion = '0.1.0-beta.' + (80+i);
       const src = buildSyntheticCleanManagedRoot(join(base,prefix,'build'),appVersion,i ? 1100000 : 0);
-      const options = { channel: TEST_CHANNEL, appVersion, forkBuild: i+1, gitRevision: input.revision,
+      const options = { channel: input.channel, appVersion, forkBuild: i+1, gitRevision: input.revision,
         publishedAt: TEST_NOW_ISO, minRevocationSequence: input.minSequence };
       const path = join(src.appDir,'fork-release.json');
       put(path,buildForkReleaseIdentity(options));
       markBootstrap(path);
+      for (const file of ['firefox/xul.dll','firefox/omni.ja','firefox/browser/omni.ja',
+        ...['import-schema.json','script-runner.mjs','script-runner.py','playwright-proxy.mjs',
+          'playwright-runner.mjs','runtime-client.mjs'].map(n => 'playwright/agent/' + n),
+        ...['playwright','playwright-core','ws','@modelcontextprotocol/sdk','@playwright/mcp']
+          .map(n => 'playwright/node_modules/' + n + '/package.json')]) {
+        mkdirSync(join(src.appDir,file,'..'),{ recursive:true });
+        writeFileSync(join(src.appDir,file),'synthetic fixture');
+      }
       for (const root of input.roots) {
         // Only a test model of the external laboratory's results. Never execute these images.
         const exe = syntheticPeX64({ subsystem: root.path === 'AliasModePortable.exe' ? 2 : 3,
@@ -209,7 +219,12 @@ test('isolated offline CLI, real packer and client verification with disposable 
         attest('owner',target,{authorized:false},false);
         attest('runtime',target,{ ...runtimeResult(p,evidence,target),clientSha256:sha('keyless') },false);
       }
-      attest('build',target,p.build.map(success));
+      const report = bytes({ schema: 1, subject: target, managed: true, profile: 'release',
+        ciHead: p.revision, requiredChecks: 'passed', buildLogSha256: sha('synthetic build'), ciLogSha256: sha('synthetic CI') });
+      for (const log of [report,Buffer.from('synthetic build'),Buffer.from('synthetic CI')]) put(join(logs,sha(log)),log);
+      const build = p.build.map(success);
+      build.at(-1)!.logSha256 = sha(report);
+      attest('build',target,build);
       attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
       attest('owner',target,{ authorized: true });
       sign(false);
@@ -237,6 +252,70 @@ test('isolated offline CLI, real packer and client verification with disposable 
         prepare(false);
         attest('matrix',frozen,p.matrix.map(success));
         expect(cli(true,'verify',signed,evidence)).toEqual(frozen);
+        const network = dir(prefix+'publisher');
+        for (const module of ['trusted-release','cleanliness','authority','filesystem','installation','metadata','package',
+          'auto-publish','github','install-zip','fake-github']) {
+          copyFileSync(join(import.meta.dir,module+'.mjs'),join(network,module+'.mjs'));
+        }
+        const delivery = dir(prefix+'delivery'), control = join(base,prefix,'control.json');
+        for (const [source,name] of [[authority,'trust'],[signed,'signed'],[evidence,'evidence']] as const) {
+          cpSync(source,join(delivery,name),{ recursive:true });
+        }
+        const state = dir(prefix+'state');
+        put(control,{ policySha256:p.pin,revision:p.revision,baseSha:o.baseSha,
+          revocationsSha256:input.revocationsSha256,expiresAt:Date.now()+600000 });
+        const run = (store: string, success: boolean) => {
+          const r = spawnSync('node',['--input-type=module','-e',`
+            import { automatic } from './auto-publish.mjs';
+            import { fakeGitHub } from './fake-github.mjs';
+            import { readFileSync, renameSync } from 'node:fs';
+            import { join } from 'node:path';
+            import assert from 'node:assert/strict';
+            const [control,root,state,wait] = process.argv.slice(1);
+            const get = name => JSON.parse(readFileSync(join(root,'trust',name)));
+            const p = get('policy.json');
+            const gh = fakeGitHub(p,p.previous.visibility === 'public' ? get('previous/bundle/manifest.json') : null);
+            try {
+              if (wait === 'yes') {
+                renameSync(root,root+'-pending');
+                setTimeout(() => renameSync(root+'-pending',root),50);
+              }
+              const result = await automatic([control,root,state],'synthetic',gh.send);
+              assert.equal(result.revision,p.revision);
+              assert.equal(gh.calls.at(-1),'PATCH /releases/42');
+              assert.equal(gh.assets.length,7);
+              console.log(JSON.stringify(gh.assets.map(a => a.name)));
+            } catch (e) {
+              if (gh.calls.length) throw e;
+              console.error(e);
+              process.exitCode = 2;
+            }
+          `,control,delivery,store,success && i === 1 ? 'yes' : 'no'],{ cwd:network,encoding:'utf8',windowsHide:true,env,timeout:60000 });
+          if (r.status !== (success ? 0 : 2)) throw new Error('publisher '+r.status+' '+r.stderr+' '+r.stdout);
+          if (success) return JSON.parse(r.stdout);
+        };
+        const pkg = next.manifest.package.fileName;
+        const zip = pkg.replace(/\.amupkg$/,'.zip');
+        const published = join(state,'portable-beta-'+(i+1));
+        expect(run(state,true).sort()).toEqual([pkg,'manifest.json','manifest.json.sig','revocations.json',
+          'revocations.json.sig',zip,zip+'.sha256'].sort());
+        expect(readFileSync(join(published,zip+'.sha256'),'utf8')).toBe(sha(readFileSync(join(published,zip)))+'  '+zip+'\n');
+        if (process.platform === 'win32') {
+          const extracted = join(base,prefix,'extracted');
+          const extract = spawnSync(env.ALIASMODE_TRUSTED_PWSH!,['-NoProfile','-NonInteractive','-Command',
+            '[IO.Compression.ZipFile]::ExtractToDirectory($env:ARCHIVE,$env:EXTRACT)'],
+            { cwd:network,windowsHide:true,env:{ ...env,ARCHIVE:join(published,zip),EXTRACT:extracted } });
+          expect(extract.status).toBe(0);
+          cli(true,'verify-install',signed,evidence,extracted);
+        }
+        run(state,false);
+        if (i === 1) {
+          writeFileSync(join(delivery,'signed','install','AliasModeUpdate.exe'),'tampered');
+          run(dir(prefix+'tamper-state'),false);
+        } else {
+          unlinkSync(join(delivery,'evidence','matrix.json.sig'));
+          run(dir(prefix+'missing-matrix-state'),false);
+        }
         if (i === 2) {
           policyPin = sha('untrusted');
           prepare(false);

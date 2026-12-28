@@ -114,17 +114,33 @@ function signBundle(p, trust, dir, evidence, pem, output) {
   });
 }
 
-function feed(p, dir, output, a) {
+export function feedFiles(a) {
   const feedNames = [manifestName,manifestName + '.sig',listName,listName + '.sig',a.m.package.fileName];
   const files = a.frozen.filter(f => feedNames.includes(f.path));
+  check(files.length === feedNames.length,'Неполная лента');
+  return files;
+}
+
+function feed(p, dir, output, a) {
+  const files = feedFiles(a);
   stage(output,temp => {
     copyChecked(dir,temp,files);
-    names(temp,feedNames);
+    names(temp,files.map(f => f.path));
     for (const f of files) {
       if (f.path === a.m.package.fileName) inspectPackage(join(temp,f.path),a.m,decisions(p.decisions).report);
       else check(sha(small(join(temp,f.path),8 * MiB)) === f.sha256, 'Изменена лента');
     }
   });
+}
+
+// Shared by the offline CLI and the separately installed verifier on the
+// publication host. Call only after filesystem preflight of all input trees.
+export function verifySigned(p, trust, dir, evidence, final = true) {
+  const a = inspect(p,dir,trust,true);
+  beforeSigning(p,evidence,a.unsigned);
+  previous(p,trust,a.list,a.m);
+  if (final) afterSigning(p,evidence,a.frozen);
+  return a;
 }
 
 const arity = new Map([
@@ -182,17 +198,13 @@ function run([cmd, trustDir, pin, ...args]) {
     return signBundle(p,trust,dir,evidence,args[2],output);
   }
 
-  const a = inspect(p,dir,trust,true);
-  beforeSigning(p,evidence,a.unsigned);
-  previous(p,trust,a.list,a.m);
+  const a = verifySigned(p,trust,dir,evidence,cmd === 'verify' || cmd === 'prepare-feed');
   const target = frozenSubject(p,a);
   if (cmd === 'inspect-signed') return target;
   if (cmd === 'verify-install') {
     installation(args[2],a.inv,p,a.m,trust,decisions(p.decisions).report);
     return target;
   }
-  check(p.previous,'Непубличный тестовый предшественник нельзя выдать в ленту');
-  afterSigning(p,evidence,a.frozen);
   if (cmd === 'prepare-feed') feed(p,dir,output,a);
   return target;
 }
@@ -201,7 +213,9 @@ function frozenSubject(p,a) {
   return { ...subject(p,a.frozen), previousSha256: p.previous?.filesSha256 ?? null };
 }
 
-try {
+// Earlier Node versions must not silently return success without running.
+if (import.meta.main === undefined) throw new Error('Требуется Node.js 24.2+');
+if (import.meta.main) try {
   const result = run(process.argv.slice(2));
   console.log(result ? JSON.stringify(result) : 'OK');
 } catch (e) {
