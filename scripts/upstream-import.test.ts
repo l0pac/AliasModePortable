@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -29,10 +30,60 @@ describe('isolated upstream import', () => {
       cloneRepo(base, upstream);
       writeFileSync(join(upstream, 'source.txt'), 'source payload'); git(upstream, 'add', '.'); git(upstream, 'commit', '-m', 'upstream'); git(upstream, 'tag', 'v1.2.3-beta.1');
       const expectedUpstream = git(upstream, 'rev-parse', 'HEAD');
-      const result = importer(base, upstream); expect(result.status).toBe(0);
-      const stamp = JSON.parse(readFileSync(join(base, 'UPSTREAM_IMPORT.json'), 'utf8'));
+      const result = importer(base, upstream); expect(result.status, result.stderr).toBe(0);
+      const stamp = JSON.parse(git(base, 'show', 'refs/heads/upstream-import/v1.2.3-beta.1:UPSTREAM_IMPORT.json'));
       expect(stamp.upstreamSha).toBe(expectedUpstream); expect(stamp.upstreamTag).toBe('v1.2.3-beta.1');
-      expect(git(base, 'show', '-s', '--format=%P', 'HEAD').split(' ')).toContain(expectedUpstream);
+      const importSha = git(base, 'rev-parse', 'refs/heads/upstream-import/v1.2.3-beta.1');
+      expect(git(base, 'show', '-s', '--format=%P', importSha).split(' ')).toContain(expectedUpstream);
+      const retry = importer(base, upstream); expect(retry.status, retry.stderr).toBe(0);
+      expect(git(base, 'rev-parse', 'refs/heads/upstream-import/v1.2.3-beta.1')).toBe(importSha);
+      expect(git(base, 'status', '--porcelain')).toBe('');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('keeps metadata and imported paths out of the checkout worktree', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-link-'));
+    try {
+      const base = join(dir, 'base'), upstream = join(dir, 'upstream'), outside = join(dir, 'outside.txt');
+      makeRepo(base); writeFileSync(outside, 'owner data');
+      git(base, 'config', 'core.symlinks', 'false');
+      writeFileSync(join(base, 'UPSTREAM_IMPORT.json'), '../outside.txt');
+      git(base, 'add', '-A');
+      const linkBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: base, input: Buffer.from('../outside.txt'), encoding: 'utf8' }).trim();
+      git(base, 'update-index', '--add', '--cacheinfo', `120000,${linkBlob},UPSTREAM_IMPORT.json`);
+      git(base, 'commit', '-m', 'base with metadata symlink'); cloneRepo(base, upstream);
+      writeFileSync(join(upstream, 'source payload with spaces.txt'), 'untrusted content');
+      git(upstream, 'add', '.'); git(upstream, 'commit', '-m', 'upstream'); git(upstream, 'tag', 'v1.2.3-beta.1');
+      const result = importer(base, upstream); expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(outside, 'utf8')).toBe('owner data');
+      expect(readFileSync(join(base, 'UPSTREAM_IMPORT.json'), 'utf8')).toBe('../outside.txt');
+      expect(git(base, 'ls-tree', 'HEAD', 'UPSTREAM_IMPORT.json')).toContain('120000');
+      expect(git(base, 'ls-tree', 'refs/heads/upstream-import/v1.2.3-beta.1', 'UPSTREAM_IMPORT.json')).toContain('100644');
+      expect(existsSync(join(base, 'source payload with spaces.txt'))).toBe(false);
+      expect(git(base, 'show', 'refs/heads/upstream-import/v1.2.3-beta.1:UPSTREAM_IMPORT.json')).toContain('"upstreamSha"');
+      expect(git(base, 'status', '--porcelain')).toBe('');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('applies and hashes only patch bytes stored in the pinned fork base', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-patch-'));
+    try {
+      const base = join(dir, 'base'), upstream = join(dir, 'upstream'), patchPath = join(dir, 'patch');
+      makeRepo(base); writeFileSync(join(base, 'fork.txt'), 'fork original\n');
+      git(base, 'add', '.'); git(base, 'commit', '-m', 'base');
+      writeFileSync(join(base, 'fork.txt'), 'fork patched\n');
+      writeFileSync(patchPath, execFileSync('git', ['diff', '--', 'fork.txt'], { cwd: base, encoding: 'utf8' }));
+      writeFileSync(join(base, 'fork.txt'), 'fork original\n');
+      mkdirSync(join(base, 'patches', 'upstream'), { recursive: true });
+      writeFileSync(join(base, 'patches', 'upstream', 'trusted patch.patch'), readFileSync(patchPath));
+      git(base, 'add', '.'); git(base, 'commit', '-m', 'add trusted patch'); cloneRepo(base, upstream);
+      writeFileSync(join(upstream, 'source.txt'), 'source payload');
+      git(upstream, 'add', '.'); git(upstream, 'commit', '-m', 'upstream'); git(upstream, 'tag', 'v1.2.3-beta.1');
+      const result = importer(base, upstream); expect(result.status, result.stderr).toBe(0);
+      const importSha = git(base, 'rev-parse', 'refs/heads/upstream-import/v1.2.3-beta.1');
+      expect(git(base, 'show', `${importSha}:fork.txt`)).toBe('fork patched');
+      const stamp = JSON.parse(git(base, 'show', `${importSha}:UPSTREAM_IMPORT.json`));
+      expect(stamp.patchHashes).toEqual([{ name: 'trusted patch.patch', sha256: createHash('sha256').update(readFileSync(patchPath)).digest('hex') }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -52,7 +103,7 @@ describe('isolated upstream import', () => {
       writeFileSync(join(workflowBase, 'base.txt'), 'fork'); git(workflowBase, 'add', '.'); git(workflowBase, 'commit', '-m', 'base');
       cloneRepo(workflowBase, workflowUpstream);
       mkdirSync(join(workflowUpstream, '.github', 'workflows'), { recursive: true });
-      writeFileSync(join(workflowUpstream, '.github', 'workflows', 'evil.yml'), 'name: imported');
+      writeFileSync(join(workflowUpstream, '.github', 'workflows', 'evil workflow.yml'), 'name: imported');
       git(workflowUpstream, 'add', '.'); git(workflowUpstream, 'commit', '-m', 'upstream'); git(workflowUpstream, 'tag', 'v1.2.3-beta.1');
       const workflow = importer(workflowBase, workflowUpstream); expect(workflow.status).not.toBe(0); expect(workflow.stderr).toContain('workflow');
     } finally { rmSync(dir, { recursive: true, force: true }); }

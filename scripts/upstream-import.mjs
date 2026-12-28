@@ -1,53 +1,82 @@
 #!/usr/bin/env node
-// Trusted importer run only from the default-branch scheduled workflow. It never
-// executes upstream code. A PR is created only after a conflict-free source merge.
+// Build an upstream import as Git objects only. No upstream file is checked out
+// and this process never runs code from the imported tree.
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const root = resolve(process.argv[2] ?? '.');
 const tag = process.argv[3];
 const upstreamRepository = process.env.ALIASMODE_UPSTREAM_REPOSITORY ?? 'https://github.com/aliasmode/aliasmode.git';
-const run = (args, ok = [0]) => {
-  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  if (!ok.includes(r.status)) throw new Error(`git ${args[0]} failed: ${(r.stderr || r.stdout).trim()}`);
-  return (r.stdout ?? '').trim();
-};
-const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const sha40 = /^[a-f0-9]{40}$/;
-if (!/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag ?? '')) throw new Error('Expected an upstream beta tag');
-const baseSha = run(['rev-parse', 'HEAD']);
-if (!sha40.test(baseSha) || run(['status', '--porcelain'])) throw new Error('Importer checkout must be clean and pinned');
-const ref = `refs/upstream-import/${tag}`;
-run(['fetch', '--no-tags', upstreamRepository, `refs/tags/${tag}:${ref}`]);
-const upstreamSha = run(['rev-parse', `${ref}^{commit}`]);
-if (!sha40.test(upstreamSha)) throw new Error('Cannot resolve exact upstream commit');
-const branch = `upstream-import/${tag}`;
-run(['switch', '--create', branch, baseSha]);
-run(['merge', '--no-ff', '--no-commit', upstreamSha], [0, 1]);
-const conflicts = run(['diff', '--name-only', '--diff-filter=U']);
-if (conflicts) throw new Error(`Upstream merge conflict blocks import:\n${conflicts}`);
-const changed = run(['diff', '--cached', '--name-only']);
-const forbiddenWorkflow = changed.split(/\r?\n/).filter((p) => p.startsWith('.github/workflows/'));
-if (forbiddenWorkflow.length) throw new Error(`Imported workflow changes block import: ${forbiddenWorkflow.join(', ')}`);
-const patchEntries = run(['ls-tree', '-r', '--name-only', baseSha, 'patches/upstream']).split(/\r?\n/).filter((p) => p && p.endsWith('.patch')).sort();
-const patchHashes = [];
-for (const path of patchEntries) {
-  const patchRead = spawnSync('git', ['show', `${baseSha}:${path}`], { cwd: root, encoding: 'buffer', windowsHide: true });
-  if (patchRead.status !== 0) throw new Error(`Cannot read trusted patch from base: ${path}`);
-  const patchBytes = patchRead.stdout;
-  const result = spawnSync('git', ['apply', '--3way', '--index', '-'], { cwd: root, input: patchBytes, encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0) throw new Error(`Upstream patch conflict blocks import: ${path}`);
-  patchHashes.push({ name: path.slice('patches/upstream/'.length), sha256: sha256(patchBytes) });
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const configDir = mkdtempSync(join(tmpdir(), 'aliasmode-upstream-config-'));
+const globalConfig = join(configDir, 'empty.gitconfig');
+writeFileSync(globalConfig, '', { flag: 'wx' });
+process.once('exit', () => rmSync(configDir, { recursive: true, force: true }));
+function git(args, { input, ok = [0], env = {}, encoding = input ? 'buffer' : 'utf8' } = {}) {
+  const result = spawnSync('git', ['-c', 'credential.helper=', ...args], { cwd: root, input, encoding, windowsHide: true,
+    env: { ...process.env, ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig, GIT_TERMINAL_PROMPT: '0' } });
+  if (!ok.includes(result.status)) throw new Error(`git ${args[0]} failed (${result.status}; possible merge conflict): ${(result.stderr || result.stdout || '').toString().trim()}`);
+  return encoding === 'buffer' ? result.stdout : (result.stdout ?? '').trim();
 }
-const staged = run(['diff', '--cached', '--name-only']);
-if (staged.split(/\r?\n/).some((p) => p.startsWith('.github/workflows/'))) throw new Error('Patch modified workflow; import blocked');
-const stamp = { schema: 1, upstreamRepository: 'aliasmode/aliasmode', upstreamTag: tag, upstreamSha, baseSha,
-  patchHashes, importedAt: new Date().toISOString() };
-writeFileSync(join(root, 'UPSTREAM_IMPORT.json'), JSON.stringify(stamp, null, 2) + '\n', { flag: 'w' });
-run(['add', '--', 'UPSTREAM_IMPORT.json']);
-run(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-m', `Import AliasMode ${tag}`]);
-const importSha = run(['rev-parse', 'HEAD']);
-if (!sha40.test(importSha)) throw new Error('Invalid import SHA');
-console.log(JSON.stringify({ branch, upstreamTag: tag, upstreamSha, importSha, patchHashes }, null, 2));
+function nulPaths(bytes) {
+  if (!bytes.length) return [];
+  if (bytes.at(-1) !== 0) throw new Error('Malformed NUL-delimited Git path list');
+  return bytes.toString('utf8').slice(0, -1).split('\0');
+}
+if (!/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag ?? '')) throw new Error('Expected an upstream beta tag');
+const baseSha = git(['rev-parse', '--verify', 'HEAD^{commit}']);
+if (!sha40.test(baseSha) || git(['status', '--porcelain'])) throw new Error('Importer checkout must be clean and pinned');
+const ref = `refs/upstream-import/${tag}`;
+git(['fetch', '--no-tags', '--no-recurse-submodules', upstreamRepository, `refs/tags/${tag}:${ref}`]);
+const upstreamSha = git(['rev-parse', '--verify', `${ref}^{commit}`]);
+if (!sha40.test(upstreamSha)) throw new Error('Cannot resolve exact upstream commit');
+
+// merge-tree writes only Git objects, never the candidate tree into a privileged
+// checkout. Every nonzero status, including unusual non-conflict failures, blocks.
+const mergedTree = git(['merge-tree', '--write-tree', '--no-messages', baseSha, upstreamSha]);
+if (!/^[a-f0-9]{40}$/.test(mergedTree)) throw new Error('Git did not produce a clean merge tree');
+const changed = nulPaths(git(['diff-tree', '--no-commit-id', '-r', '--name-only', '-z', baseSha, mergedTree], { encoding: 'buffer' }));
+const forbiddenWorkflow = changed.filter(path => path.startsWith('.github/workflows/'));
+if (forbiddenWorkflow.length) throw new Error(`Imported workflow changes block import: ${forbiddenWorkflow.map(JSON.stringify).join(', ')}`);
+
+// Apply only trusted fork patches to an isolated temporary index. No worktree
+// exists in this operation; paths remain Git index entries, including symlinks.
+const indexDir = mkdtempSync(join(tmpdir(), 'aliasmode-upstream-index-'));
+const indexPath = join(indexDir, 'index');
+try {
+  const indexEnv = { GIT_INDEX_FILE: indexPath };
+  git(['read-tree', mergedTree], { env: indexEnv });
+  const entries = nulPaths(git(['ls-tree', '-r', '--name-only', '-z', baseSha, '--', 'patches/upstream'], { env: {}, encoding: 'buffer' }))
+    .filter(path => path.startsWith('patches/upstream/') && path.endsWith('.patch')).sort();
+  const patchHashes = [];
+  for (const path of entries) {
+    const bytes = git(['show', `${baseSha}:${path}`], { encoding: 'buffer' });
+    git(['apply', '--cached', '--3way', '-'], { input: bytes, env: indexEnv });
+    patchHashes.push({ name: path.slice('patches/upstream/'.length), sha256: sha256(bytes) });
+  }
+  const tree = git(['write-tree'], { env: indexEnv });
+  const stagedPaths = nulPaths(git(['diff-tree', '--no-commit-id', '-r', '--name-only', '-z', baseSha, tree], { encoding: 'buffer' }));
+  if (stagedPaths.some(path => path.startsWith('.github/workflows/'))) throw new Error('Trusted patch modified workflow; import blocked');
+  const stamp = { schema: 1, upstreamRepository: 'aliasmode/aliasmode', upstreamTag: tag, upstreamSha, baseSha, patchHashes };
+  const stampBytes = Buffer.from(JSON.stringify(stamp, null, 2) + '\n');
+  const blob = git(['hash-object', '-w', '--stdin'], { input: stampBytes, encoding: 'utf8' });
+  if (!sha40.test(blob)) throw new Error('Could not create import metadata blob');
+  git(['update-index', '--add', '--cacheinfo', `100644,${blob},UPSTREAM_IMPORT.json`], { env: indexEnv });
+  const finalTree = git(['write-tree'], { env: indexEnv });
+  const identity = { GIT_AUTHOR_NAME: 'AliasMode upstream importer', GIT_AUTHOR_EMAIL: 'upstream-import@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'AliasMode upstream importer', GIT_COMMITTER_EMAIL: 'upstream-import@users.noreply.github.com',
+    GIT_AUTHOR_DATE: git(['show', '-s', '--format=%cI', upstreamSha]), GIT_COMMITTER_DATE: git(['show', '-s', '--format=%cI', upstreamSha]) };
+  const importSha = git(['commit-tree', finalTree, '-p', baseSha, '-p', upstreamSha], { input: Buffer.from(`Import AliasMode ${tag}\n`), env: identity, encoding: 'utf8' });
+  if (!sha40.test(importSha)) throw new Error('Invalid import SHA');
+  const branch = `refs/heads/upstream-import/${tag}`;
+  const existing = git(['for-each-ref', '--format=%(objectname)', branch]);
+  if (existing && existing !== importSha) throw new Error(`Existing import ref differs from reproducible candidate: ${existing}`);
+  if (!existing) git(['update-ref', branch, importSha, '']);
+  console.log(JSON.stringify({ branch: branch.slice('refs/heads/'.length), upstreamTag: tag, upstreamSha, baseSha, importSha, patchHashes }, null, 2));
+} finally {
+  rmSync(indexDir, { recursive: true, force: true });
+}
