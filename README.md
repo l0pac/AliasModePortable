@@ -1,8 +1,26 @@
-# AliasMode Portable
+<div align="center">
 
-Independent Windows fork of [AliasMode](https://github.com/aliasmode/aliasmode).
-The portable build is experimental. See [build instructions and limitations](portable/README.md).
-Links to the original installers below refer to upstream builds.
+## AliasMode Portable для Windows x64
+
+**Экспериментальная тестовая сборка Slim.** Это независимая Windows-ветка AliasMode. Исходный проект - [aliasmode/aliasmode](https://github.com/aliasmode/aliasmode).
+Ссылки ниже на установщики ведут к сборкам оригинального проекта.
+
+[![Скачать Slim Windows x64](https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20Slim%20Windows%20x64-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/l0pac/AliasModePortable/actions?query=workflow%3A%22Portable+test-local+Windows+x64%22+is%3Asuccess)
+[Открыть список успешных Portable test-local запусков](https://github.com/l0pac/AliasModePortable/actions?query=workflow%3A%22Portable+test-local+Windows+x64%22+is%3Asuccess)
+
+[Оригинальный AliasMode](https://github.com/aliasmode/aliasmode) · [Исходники и инструкция разработчика](portable/README.md)
+
+</div>
+
+- Чтобы скачать архив, откройте успешный запуск и выберите ZIP в разделе **Artifacts**. Для скачивания нужен вход в GitHub. Артефакты временные, поэтому перед скачиванием проверьте дату запуска и статус **success**.
+- Для запуска нужны Windows 10/11 x64, NTFS и установленный [Microsoft WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Сетевые папки и другие файловые системы не поддерживаются.
+- При первом запуске распакуйте ZIP в новую пустую папку и запустите `AliasModePortable.exe`. Для переноса закройте приложение, скопируйте всю папку комплекта на NTFS и запустите его из нового места.
+- Для резервной копии закройте приложение и скопируйте весь комплект в отдельную папку. Импорт Local данных выполняется до первого запуска командой `aliasmode-cli.exe portable-import`. Сначала сделайте резервные копии источника и назначения. Подробности и ограничения описаны в [Portable README](portable/README.md) и [MANAGED.md](portable/MANAGED.md).
+- Это тестовый пакет, а не публичный релиз. Автообновления и автоподписанные обновления не включены. Не используйте его как единственную копию данных.
+
+---
+
+# AliasMode
 
 AliasMode is a free, open-source [antidetect browser](https://aliasmode.com/) and local-first profile manager, with its own open-source engine, [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox), and optional cloud synchronization for teams.
 
