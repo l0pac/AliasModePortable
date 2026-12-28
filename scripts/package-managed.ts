@@ -42,8 +42,9 @@ export function checkPackage(root: string, sha: string, slim = false) {
   exact(pair, ["app", "data", originFile]);
   exact(data, []);
   exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "playwright", ...(slim ? [] : ["firefox"])]);
-  if (slim && inventory(app).some(entry => /(^|\/)(firefox|chrome|chromium|cloakbrowser)(\/|$)|\.(?:exe|dll)$/i.test(entry.path) &&
-      /(?:firefox|chrome|chromium|cloakbrowser)/i.test(entry.path))) {
+  // Playwright ships protocol drivers named chromium/firefox; reject engine payloads,
+  // not those source files. The exact app root above also forbids engine directories.
+  if (slim && inventory(app).some(entry => /(?:^|\/)(?:chrome|firefox)\.exe$|(?:^|\/)(?:xul\.dll|omni\.ja|chrome_elf\.dll)$/i.test(entry.path))) {
     throw new Error("Slim package contains a browser engine");
   }
   const release = host.readSmallFile(join(app, "fork-release.json"), 4096);
@@ -72,6 +73,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
     inspectPeFileOnDisk(path, { isDll: false, subsystem: file === "AliasModePortable.exe" ? 2 : 3 });
   }
   for (const [file, requirement] of REQUIRED_NATIVE_BINARIES) {
+    if (slim && file.startsWith("firefox/")) continue;
     inspectPeFileOnDisk(join(app, file), requirement, identity.appVersion);
   }
 }
