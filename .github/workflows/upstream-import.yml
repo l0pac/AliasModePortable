@@ -1,0 +1,59 @@
+name: Upstream import candidate
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  import:
+    if: vars.UPSTREAM_IMPORT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Find published upstream beta tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api 'repos/aliasmode/aliasmode/releases?per_page=50' --jq '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")))] | sort_by(.published_at) | last | .tag_name')"
+          test -n "$tag" && test "$tag" != null
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Import source without executing it
+        run: node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" '${{ steps.upstream.outputs.tag }}'
+      - name: Publish isolated candidate branch and pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          branch="upstream-import/$TAG"
+          if gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Candidate PR already exists for $TAG"
+            exit 0
+          fi
+          git push origin "HEAD:refs/heads/$branch"
+          import_sha="$(git rev-parse HEAD)"
+          upstream_sha="$(jq -r '.upstreamSha' UPSTREAM_IMPORT.json)"
+          patch_hashes="$(jq -c '.patchHashes' UPSTREAM_IMPORT.json)"
+          body="$(cat <<EOF
+          Automated source-only import. Review and isolated checks are required; this PR is never auto-merged or signed.
+
+          Upstream tag: $TAG
+          Upstream commit: $upstream_sha
+          Import commit: $import_sha
+          Patch SHA-256 list: $patch_hashes
+
+          Imported code was not executed. Workflow modifications and merge or patch conflicts block this PR.
+          EOF
+          )"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "Upstream import $TAG" \
+            --body "$body"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
