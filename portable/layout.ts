@@ -15,11 +15,15 @@ export function physicalPath(path: string, directory: boolean, inspect?: (path: 
   for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) parents.push(dir);
   for (const dir of parents.reverse()) {
     inspect?.(dir);
-    if (!lstatSync(dir).isDirectory()) throw new Error("Redirected portable parent");
+    const parent = lstatSync(dir);
+    if (parent.isSymbolicLink() || !parent.isDirectory() || relative(resolve(dir), realpathSync.native(dir)) !== "") {
+      throw new Error("Redirected portable parent");
+    }
   }
   inspect?.(path);
   const entry = lstatSync(path);
-  if (!(directory ? entry.isDirectory() : entry.isFile() && entry.nlink === 1)) {
+  if (entry.isSymbolicLink() || !(directory ? entry.isDirectory() : entry.isFile() && entry.nlink === 1)
+      || relative(resolve(path), realpathSync.native(path)) !== "") {
     throw new Error("Unsafe portable path");
   }
   return realpathSync.native(path);

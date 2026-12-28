@@ -68,6 +68,7 @@ import {
 } from "./firefox-fonts.ts";
 import { renameWhenUnlocked, sha256FileCached, windowsSystemTool } from "./browser-install.ts";
 import { installPortableFirefox } from "./firefox-install.ts";
+import { physicalPath } from "./portable/layout.ts";
 import { chromiumTextBucketArgs, firefoxTextBucketPrefs, textBucket, writeTextBucketFontconfig } from "./real-variation.ts";
 import type { EngineKind } from "./software-host.ts";
 import { slimPortableBuild } from "./paths.ts";
@@ -1350,13 +1351,16 @@ export class Launcher {
         throw new BrowserLaunchError("preflight", "cloakbrowser_download");
       }
     }
-    if (this.unsafeDisableIdentityGates) return { path: binaryPath, sha256: expected };
     if (!binaryPath) throw new Error(`${engine} binary path is not configured`);
+    if (engine === "firefox" && this.portableSlim) binaryPath = physicalPath(binaryPath, false);
+    if (this.unsafeDisableIdentityGates) return { path: binaryPath, sha256: expected };
 
     let path: string;
     let stat: ReturnType<typeof statSync>;
     try {
-      path = realpathSync(binaryPath);
+      path = engine === "firefox" && this.portableSlim
+        ? physicalPath(binaryPath, false)
+        : realpathSync(binaryPath);
       stat = statSync(path);
     } catch {
       throw new Error(`approved ${engine} binary cannot be read`);
@@ -1377,7 +1381,9 @@ export class Launcher {
         let finalPath: string;
         let finalStat: ReturnType<typeof statSync>;
         try {
-          finalPath = realpathSync(binaryPath);
+          finalPath = engine === "firefox" && this.portableSlim
+            ? physicalPath(binaryPath, false)
+            : realpathSync(binaryPath);
           finalStat = statSync(path);
         } catch (error) {
           throw new Error(

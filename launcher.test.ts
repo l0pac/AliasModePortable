@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { chromiumTextBucketArgs, textBucket, textBucketFontconfig } from "./real-variation.ts";
-import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync, statSync, truncateSync } from "node:fs";
+import { closeSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync, statSync, truncateSync } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -6280,6 +6280,30 @@ test("slim portable defers Firefox installation until its first open request", a
     await (launcher as unknown as { verifyConfiguredBinary(forceHash?: boolean, engine?: "firefox"): Promise<unknown> })
       .verifyConfiguredBinary(false, "firefox");
     expect(installs).toBe(1);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("slim portable rechecks the exact Firefox executable path before hashing", async () => {
+  const store = new ProfileStore(":memory:");
+  const root = mkdtempSync(join(tmpdir(), `aliasmode-slim-path-${crypto.randomUUID()}-`));
+  const external = join(root, "outside.exe");
+  const linked = join(root, "data", "runtimes", "browser", "aliasmode.exe");
+  mkdirSync(join(root, "data", "runtimes", "browser"), { recursive: true });
+  writeFileSync(external, "synthetic approved engine");
+  linkSync(external, linked);
+  try {
+    const launcher = new Launcher({
+      store, binaryPath: "", dataRoot: join(root, "profiles"), chromiumRuntimeRoot: join(root, "data", "runtimes"),
+      hostPlatform: "win32", hostArch: "x64", unsafeDisableIdentityGates: true, portableSlim: true,
+      ensurePortableFirefox: async () => ({ path: linked, sha256: "0".repeat(64) }),
+      spawn: () => { throw new Error("must reject hardlinked Firefox before spawn"); },
+    });
+    await expect((launcher as unknown as { verifyConfiguredBinary(forceHash?: boolean, engine?: "firefox"): Promise<unknown> })
+      .verifyConfiguredBinary(false, "firefox")).rejects.toThrow("Unsafe portable path");
+    expect(readFileSync(external, "utf8")).toBe("synthetic approved engine");
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });

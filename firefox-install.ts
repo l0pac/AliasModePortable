@@ -1,5 +1,5 @@
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { accessSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { browserEnvText, sha256File, windowsSystemTool } from "./browser-install.ts";
 import { systemProxyFetch } from "./system-proxy.ts";
@@ -96,7 +96,7 @@ async function extractFirefoxArchive(archive: string, destination: string, platf
 }
 
 export async function installFirefox(
-  options: { archive?: string; cwd?: string; platform?: NodeJS.Platform; arch?: string; writeEnv?: boolean; reuseInstalled?: boolean },
+  options: { archive?: string; cwd?: string; platform?: NodeJS.Platform; arch?: string; writeEnv?: boolean; reuseInstalled?: boolean; portableRoot?: string },
   dependencies: {
     builds?: readonly FirefoxRuntimeBuild[];
     extract?: (archive: string, destination: string, platform: NodeJS.Platform) => Promise<void>;
@@ -106,13 +106,38 @@ export async function installFirefox(
   const platform = options.platform ?? process.platform;
   const build = firefoxBuildForHost(platform, options.arch ?? process.arch, dependencies.builds);
   const cwd = resolve(options.cwd ?? process.cwd());
-  mkdirSync(cwd, { recursive: true });
+  const portable = options.portableRoot !== undefined;
+  if (!portable) mkdirSync(cwd, { recursive: true });
+  const checkDirectory = (path: string) => {
+    if (portable) physicalPath(path, true);
+  };
+  const checkFile = (path: string) => {
+    if (portable) physicalPath(path, false);
+  };
+  if (portable) {
+    if (resolve(options.portableRoot!) !== cwd) throw new Error("Portable Firefox root does not match its runtime directory");
+    physicalPath(cwd, true);
+  }
   const cache = join(cwd, "browser");
   const installedRoot = join(cache, `firefox-${platform}-${build.arch}-${build.archiveSha256.slice(0, 16)}`);
   const installedExecutable = join(installedRoot, build.executablePath);
-  if (options.reuseInstalled && existsSync(installedRoot)) {
-    if (!existsSync(installedExecutable)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
+  const entryExists = (path: string) => {
+    try { lstatSync(path); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  if (portable) {
+    checkDirectory(cwd);
+    if (entryExists(cache)) checkDirectory(cache);
+    if (entryExists(installedRoot)) checkDirectory(installedRoot);
+  }
+  if (options.reuseInstalled && entryExists(installedRoot)) {
+    if (!entryExists(installedExecutable)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
+    checkFile(installedExecutable);
     const sha256 = await sha256File(installedExecutable);
+    checkFile(installedExecutable);
     if (sha256 !== build.executableSha256) throw new Error("Cached AliasMode Firefox executable does not match its approved SHA-256");
     return { path: installedExecutable, sha256 };
   }
@@ -124,20 +149,30 @@ export async function installFirefox(
     if (await sha256File(archive) !== build.archiveSha256) {
       throw new Error("AliasMode Firefox archive does not match the approved host build SHA-256");
     }
-    mkdirSync(cache, { recursive: true });
+    if (!entryExists(cache)) mkdirSync(cache);
+    checkDirectory(cache);
     // A new directory leaves any previously installed, running browser untouched.
     const root = mkdtempSync(join(cache, `firefox-${platform}-${build.arch}-`));
     try {
+      checkDirectory(root);
       await (dependencies.extract ?? extractFirefoxArchive)(archive, root, platform);
       const path = join(root, build.executablePath);
+      checkFile(path);
       const sha256 = await sha256File(path);
+      checkFile(path);
       if (sha256 !== build.executableSha256) throw new Error("AliasMode Firefox executable does not match its approved SHA-256");
       if (platform !== "win32") accessSync(path, constants.X_OK);
       if (options.reuseInstalled) {
-        if (existsSync(installedRoot)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
+        if (entryExists(installedRoot)) throw new Error("Pinned Firefox cache directory already exists but is incomplete");
         const { renameSync } = await import("node:fs");
+        checkDirectory(cache);
+        checkDirectory(root);
         renameSync(root, installedRoot);
+        checkDirectory(installedRoot);
         const installedPath = join(installedRoot, build.executablePath);
+        checkFile(installedPath);
+        if (await sha256File(installedPath) !== build.executableSha256) throw new Error("Installed AliasMode Firefox executable changed during placement");
+        checkFile(installedPath);
         if (options.writeEnv !== false) {
           const envPath = join(cwd, ".env");
           const current = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
@@ -167,7 +202,26 @@ export function installPortableFirefox(
   root: string,
   dependencies: Parameters<typeof installFirefox>[1] = {},
 ): Promise<{ path: string; sha256: string }> {
-  mkdirSync(root, { recursive: true });
-  physicalPath(resolve(root), true);
-  return installFirefox({ cwd: root, writeEnv: false, reuseInstalled: true }, dependencies);
+  const target = resolve(root);
+  const missing: string[] = [];
+  let current = target;
+  while (true) {
+    try {
+      lstatSync(current);
+      physicalPath(current, true);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = dirname(current);
+      if (parent === current) throw new Error("Portable Firefox root has no physical parent");
+      missing.push(current);
+      current = parent;
+    }
+  }
+  for (const directory of missing.reverse()) {
+    physicalPath(dirname(directory), true);
+    mkdirSync(directory);
+    physicalPath(directory, true);
+  }
+  return installFirefox({ cwd: target, portableRoot: target, writeEnv: false, reuseInstalled: true }, dependencies);
 }
