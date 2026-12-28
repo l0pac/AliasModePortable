@@ -1,4 +1,5 @@
 import { bytes, check, digest, exact, parse, positive, repository, revision, sha } from './authority.mjs';
+import { publicText } from './cleanliness.mjs';
 
 export const MiB = 1024 * 1024;
 const product = { repository, publisher: 'l0pac', product: 'AliasModePortable' };
@@ -33,6 +34,7 @@ export function appPath(path) {
     check(/^[A-Za-z0-9._@+-]{1,128}$/.test(name) && !name.endsWith('.') && !reserved.test(name) &&
       !extensions.test(name) && (runtime || (!blocked.test(name) && !sensitive.test(name))), 'Запрещенное имя или секрет');
   }
+  publicText(parts.join(' '));
   return runtime;
 }
 
@@ -45,6 +47,7 @@ function timestamp(s) {
 function version(s) {
   check(typeof s === 'string' && s.length <= 64 && /^\d+\.\d+\.\d+(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/.test(s),
     'Неверная версия');
+  publicText(s);
   const [main, pre] = s.split(/-(.*)/);
   const number = x => {
     check(Number.isSafeInteger(+x) && String(+x) === x, 'Неверное число версии');
@@ -81,6 +84,7 @@ export function manifest(raw, channel) {
     ['raw','deflate-1m-v1'].includes(pkg.compression) && positive(pkg.size) && pkg.size > 32 && pkg.size <= 2048 * MiB && digest(pkg.sha256) &&
     Array.isArray(files) && files.length <= 32768 && pkg.fileCount === files.length, 'Неверный формат пакета');
 
+  publicText(name);
   let total = 0, last = '';
   const seen = new Set(), dirs = new Map(), missing = new Set(mandatory);
   for (const f of files) {
@@ -130,6 +134,7 @@ export function revocations(raw, p, historical = false) {
       const id = key ? e.keyId : selectors.map(s => e[s] ?? '*').join('|');
       check(id > last && typeof e.reason === 'string' && /^[A-Za-z0-9][A-Za-z0-9 .,:;_/()-]{0,119}$/.test(e.reason),
         'Неверная запись отзыва');
+      publicText(e.reason);
       last = id;
       if (key) check(!Object.values(p.keys).some(k => k.id === id), 'Ключ отозван');
     }

@@ -220,7 +220,16 @@ export function validateEvidence(p,dir,role,target,raw) {
       exact(a.result,'manifestSha256 clientSha256 roots checks');
       matches({ manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)), roots: p.roots,
         checks: a.result.checks });
-      return passed(a.result.checks,runtimeChecks,dir);
+      passed(a.result.checks,runtimeChecks,dir);
+      for (const row of a.result.checks) {
+        const raw = small(join(dir,'logs',row.logSha256));
+        const { protocolSha256 } = parse(raw);
+        check(sha(raw) === row.logSha256 && raw.equals(bytes({ schema: 1, subject: target,
+          manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)), roots: p.roots,
+          name: row.name, isolated: true, status: 'passed', protocolSha256 })), 'Чужой результат проверки загрузчиков');
+        record(join(dir,'logs'),protocolSha256);
+      }
+      return;
     }
     case 'review': return matches({ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
     case 'owner': return matches({ authorized: true });

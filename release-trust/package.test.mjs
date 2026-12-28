@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { bytes, sha } from './authority.mjs';
-import { allowed, appPath, MiB, revocations, upgrade } from './metadata.mjs';
+import { advance, allowed, appPath, manifest, MiB, revocations, upgrade } from './metadata.mjs';
 import { decisions, scan } from './cleanliness.mjs';
-import { inspectPackage } from './package.mjs';
+import { content, inspectPackage } from './package.mjs';
 
 test('independent reader checks frames, paths, index, payload and uncompressed hashes', t => {
   const dir = mkdtempSync(join(tmpdir(), 'amupkg-'));
@@ -110,6 +110,55 @@ test('only exact reviewed findings can pass, never secrets or absolute build pat
     return () => apply({});
   }
   for (const text of ['C:\\Users\\','AKIAabCDefGHijKLmnop','"-----BEGIN PRIVATE KEY-----"']) run(text)();
-  for (const text of ['C:\\Users\\name\\project','/home/runner/src/file','password="test-secret"',
+  for (const text of ['C:\\Users\\name\\project','/home/runner/src/file','password="test-secret"','api_key="test"','sk_test_123456789',
     'AKIAABCDEFGHIJKLMNOP','-----BEGIN PRIVATE KEY-----\nabc']) assert.throws(run(text));
+});
+
+
+test('revocations cannot equivocate, regress in time or lose either type of record', () => {
+  const before = { sequence: 3, issuedAt: '2026-01-02T00:00:00Z', revokedKeys: [{keyId:sha('old')}],
+    revokedReleases: [{forkBuild:1}] };
+  advance(before,before);
+  const next = { ...before, sequence: 4 };
+  advance(before,next);
+  for (const delta of [{ sequence: 2 }, { sequence: 3,extra: true }, { revokedKeys: [] }, { revokedReleases: [] },
+    { issuedAt: '2026-01-01T00:00:00Z' }]) assert.throws(() => advance(before,{...next,...delta}));
+});
+
+test('reject oversized downloads before opening a package', () => {
+  const m = { schema: 1, kind: 'aliasmode-portable-update-manifest', repository: 'l0pac/AliasModePortable',
+    publisher: 'l0pac', product: 'AliasModePortable', channel: 'beta', platform: 'win32', arch: 'x64',
+    launcherProtocol: 2, appVersion: '1.0.0', forkBuild: 2, gitRevision: 'a'.repeat(40),
+    publishedAt: '2026-01-01T00:00:00Z',minRevocationSequence: 1,
+    package: { fileName: 'one.amupkg', format: 'amupkg-v1', compression: 'raw', size: 2**31,
+      sha256: sha('pkg'), totalUnpackedBytes: 0, fileCount: 0 }, files: [] };
+  assert.throws(() => manifest(bytes(m),'beta'),/Неполный/);
+  m.package.size++;
+  assert.throws(() => manifest(bytes(m),'beta'),/формат/);
+});
+
+test('reject header-only launcher and keyless updater and scan UTF-16 across a frame', () => {
+  const data = Buffer.alloc(1024);
+  data.write('MZ');
+  data.writeUInt32LE(128,60);
+  data.write('PE',128);
+  data.writeUInt16LE(0x8664,132);
+  data.writeUInt16LE(240,148);
+  data.writeUInt16LE(0x20b,152);
+  data.writeUInt16LE(3,152+68);
+  const file = () => ({ path:'install/AliasModeUpdate.exe', size:data.length, sha256:sha(data) });
+  const read = () => content(file(),() => data,3,undefined,undefined,{ keys:[] });
+  assert.throws(read,/точки входа/);
+  data.writeUInt16LE(1,134);
+  data.writeUInt32LE(4096,152+16);
+  data.writeUInt32LE(4096,392+12);
+  data.writeUInt32LE(512,392+16);
+  data.writeUInt32LE(512,392+20);
+  data.writeUInt32LE(0x20000000,392+36);
+  assert.throws(read,/доверие/);
+  const wide = Buffer.alloc(MiB+100);
+  wide.write('C:\\Users\\builder\\app',MiB-9,'utf16le');
+  let i = 0;
+  assert.throws(() => content({ path:'firefox/a.dll',size:wide.length,sha256:sha(wide) },
+    n => wide.subarray(i,i+=n)),/секрет/);
 });

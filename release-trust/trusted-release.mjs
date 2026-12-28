@@ -2,8 +2,8 @@
 // Offline entry point. Install only the pinned production .mjs files on the trusted host.
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { accepts, validateEvidence, afterSigning, attestationDomain, authenticate, beforeSigning, bytes, check, detached, installDomain,
+import { join } from 'node:path';
+import { runtimeChecks, accepts, validateEvidence, afterSigning, attestationDomain, authenticate, beforeSigning, bytes, check, detached, installDomain,
   manifestDomain, parse, policy, revocationDomain, sha, small, subject } from './authority.mjs';
 import { decisions } from './cleanliness.mjs';
 import { preflight, copyChecked, physical, stage, writeNew } from './filesystem.mjs';
@@ -52,6 +52,7 @@ function previous(p,trust,list,next) {
   const prior = revocations(raw,{ ...old, revocationsSha256: p.baselineSha256, keys: { revocation: key } },true);
   advance(a.list,prior);
   advance(prior,list);
+  check(p.minSequence >= prior.sequence,'Порог новой установки ниже последнего подписанного списка');
   if (next) upgrade(a.m,next);
   // A revoked source can receive a fix, but must never become a rollback target.
   const denied = revoked(a.m,list) || list.revokedKeys.some(k => k.keyId === old.keys.release.id);
@@ -127,24 +128,25 @@ function feed(p, dir, output, a) {
 }
 
 const arity = new Map([
-  ['sign-revocations',1], ['attest',4], ['inspect',1], ['sign',4],
+  ['checks',0], ['sign-revocations',1], ['attest',4], ['inspect',1], ['sign',4],
   ['inspect-signed',2], ['verify',2], ['verify-install',3], ['prepare-feed',3],
 ]);
 
 function run([cmd, trustDir, pin, ...args]) {
   check(arity.get(cmd) === args.length && trustDir && pin, 'Команды и параметры см. в README.md');
-  const trust = resolve(trustDir);
-  const output = (cmd === 'sign' || cmd === 'prepare-feed') ? resolve(args.at(-1)) : null;
+  const trust = trustDir;
+  const output = (cmd === 'sign' || cmd === 'prepare-feed') ? args.at(-1) : null;
   const inputs = [[trust,true]];
   if (cmd === 'sign-revocations') inputs.push([args[0],false]);
   else if (cmd === 'attest') inputs.push([args[1],true],[args[2],true],[args[3],false]);
-  else {
+  else if (cmd !== 'checks') {
     inputs.push([args[0],true]);
-    if (args[1]) inputs.push([args[1],true]);
+    if (cmd !== 'inspect') inputs.push([args[1],true]);
     if (cmd === 'sign' || cmd === 'verify-install') inputs.push([args[2],cmd === 'verify-install']);
   }
   preflight(inputs,output);
   const p = readPolicy(trust,pin);
+  if (cmd === 'checks') return { build: p.build, runtime: runtimeChecks, matrix: p.previous ? p.matrix : null };
   if (cmd === 'sign-revocations') {
     const raw = small(join(trust,listName),256 * 1024);
     previous(p,trust,revocations(raw,p));
@@ -156,10 +158,10 @@ function run([cmd, trustDir, pin, ...args]) {
     check(['provenance','build','runtime','review','owner','matrix'].includes(role), 'Неверная роль');
     const matrix = role === 'matrix';
     const a = inspect(p,dir,trust,matrix);
+    previous(p,trust,a.list,a.m);
     if (matrix) {
       check(p.previous,'Для матрицы нужен предшественник');
       beforeSigning(p,evidence,a.unsigned);
-      previous(p,trust,a.list,a.m);
     }
     const target = matrix ? frozenSubject(p,a) : subject(p,a.unsigned);
     const path = join(evidence,role + '.json');
@@ -173,6 +175,7 @@ function run([cmd, trustDir, pin, ...args]) {
   const evidence = args[1] && physical(args[1]);
   if (cmd === 'inspect') {
     const a = inspect(p,dir,trust,false);
+    previous(p,trust,a.list,a.m);
     return subject(p,a.unsigned);
   }
   if (cmd === 'sign') {

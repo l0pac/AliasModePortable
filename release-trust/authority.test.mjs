@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterSigning, beforeSigning, bytes, policy, runtimeChecks, subject, sha } from './authority.mjs';
-import { attest, fixture, pre, put, success } from './fixtures.mjs';
+import { attest, commit, fixture, pre, put, success } from './fixtures.mjs';
 
 test('policy pin, role and reviewer separation', () => {
   const { input, load } = fixture();
@@ -56,4 +56,55 @@ test('pre and post attestations are separate, exact, authenticated and complete'
     attest(dir, p, privateKeys, role, subject(p, files), result);
     assert.throws(() => beforeSigning(p, dir, files));
   }
+});
+
+
+test('verify actual import parents and every Git object through fork-only and import heads', t => {
+  const dir = mkdtempSync(join(tmpdir(),'git-origin-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const {input,load,history,privateKeys} = fixture();
+  history(dir);
+  const o = input.origin;
+  const verify = () => {
+    const p = load();
+    pre(dir,p,privateKeys,[]);
+    beforeSigning(p,dir,[]);
+  };
+  mkdirSync(join(dir,'logs'));
+  for (const name of [...load().build,...runtimeChecks]) writeFileSync(join(dir,'logs',sha(name)),name);
+  verify();
+  const original = input.revision;
+  const extra = commit([original],'additional commit');
+  put(join(dir,'commits',extra.id),extra.data);
+  o.lineage.push(extra.id);
+  input.revision = extra.id;
+  verify();
+  o.forkBaseSha = null;
+  verify();
+  o.lineage.splice(1,1);
+  assert.throws(verify,/родители/);
+  o.lineage = [o.importSha];
+  input.revision = o.importSha;
+  verify();
+  o.forkBaseSha = original;
+  assert.throws(load);
+  o.forkBaseSha = null;
+  [o.upstreamSha,o.baseSha] = [o.baseSha,o.upstreamSha];
+  assert.throws(verify,/родители/);
+  put(join(dir,'commits',o.importSha),extra.data);
+  assert.throws(verify,/Git/);
+});
+
+test('reject reused root hashes, missing trust and noncanonical or cross-role backups', () => {
+  const {input,load} = fixture();
+  const rows = input.roots;
+  input.roots = [rows[0],...rows.slice(0,3)];
+  assert.throws(load);
+  input.roots = rows;
+  const k = input.client.keys.pop();
+  assert.throws(load);
+  input.client.keys.push(k);
+  load();
+  k.roles.push('release');
+  assert.throws(load);
 });

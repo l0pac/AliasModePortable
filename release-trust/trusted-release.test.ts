@@ -52,6 +52,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
       const candidate = join(base,prefix,'candidate'), signed = join(base,prefix,'signed'), feed = join(base,prefix,'feed');
       const pem = (role: string) => join(base,prefix,role+'.pem');
       for (const [role,key] of Object.entries(privateKeys)) writeFileSync(pem(role),key.export({ type: 'pkcs8', format: 'pem' }));
+      input.minSequence = input.client.minRevocationSequence = i+1;
       const future = cases[i+1];
       if (future) {
         for (const role of ['release','revocation']) input.client.keys.push(clientKey(future.input.keys,role));
@@ -78,7 +79,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
       const appVersion = '0.1.0-beta.' + (80+i);
       const src = buildSyntheticCleanManagedRoot(join(base,prefix,'build'),appVersion,i ? 1100000 : 0);
       const options = { channel: TEST_CHANNEL, appVersion, forkBuild: i+1, gitRevision: input.revision,
-        publishedAt: TEST_NOW_ISO, minRevocationSequence: 1 };
+        publishedAt: TEST_NOW_ISO, minRevocationSequence: input.minSequence };
       const path = join(src.appDir,'fork-release.json');
       put(path,buildForkReleaseIdentity(options));
       markBootstrap(path);
@@ -133,11 +134,38 @@ test('isolated offline CLI, real packer and client verification with disposable 
         if (ok) return r.stdout.trim() === 'OK' ? null : JSON.parse(r.stdout);
         expect(r.stderr).toContain('Выпуск заблокирован');
       }
+      expect(cli(true,'checks')).toEqual({ build: p.build, runtime: runtimeChecks, matrix: i ? p.matrix : null });
       const rev = pem('revocation');
+      if (!i) {
+        const misplaced = join(authority,'key.pem');
+        copyFileSync(rev,misplaced);
+        cli(false,'sign-revocations',misplaced);
+        unlinkSync(misplaced);
+      }
       if (!i && process.platform === 'win32') {
         writeFileSync(rev+':extra','test');
         cli(false,'sign-revocations',rev);
         unlinkSync(rev+':extra');
+      }
+      if (i === 2) {
+        const standalone = fixture('rogue');
+        const issuer = input.keys.release, clientKeys = input.client.keys;
+        input.keys.release = standalone.input.keys.release!;
+        input.client.keys = ['release','revocation'].map(role => clientKey(input.keys,role)).sort((a,b) => a.keyId.localeCompare(b.keyId));
+        policyPin = pin().pin;
+        cli(false,'sign-revocations',rev);
+        input.keys.release = issuer!;
+        input.client.keys = clientKeys;
+        input.minSequence = input.client.minRevocationSequence = 1;
+        policyPin = pin().pin;
+        cli(false,'sign-revocations',rev);
+        input.minSequence = input.client.minRevocationSequence = i+1;
+        const original = input.previous.revoked;
+        input.previous.revoked = false;
+        policyPin = pin().pin;
+        cli(false,'sign-revocations',rev);
+        input.previous.revoked = original;
+        policyPin = pin().pin;
       }
       cli(true,'sign-revocations',rev);
       if (!i) {
@@ -153,6 +181,14 @@ test('isolated offline CLI, real packer and client verification with disposable 
         cli(false,'inspect',candidate);
       }
       writeFileSync(join(dir(prefix+'authority/rights'),files[0]!.rightsSha256),'synthetic fixture only');
+      if (!i) {
+        const root = input.roots[0]!, expected = root.sha256;
+        root.sha256 = sha('unrelated binary');
+        policyPin = pin().pin;
+        cli(false,'inspect',candidate);
+        root.sha256 = expected;
+        policyPin = pin().pin;
+      }
       const target = cli(true,'inspect',candidate);
       const sign = (ok: boolean) => cli(ok,'sign',candidate,evidence,pem('release'),signed);
       function attest(role: string, subject: unknown, result: unknown, ok = true, source = role === 'matrix' ? signed : candidate) {
@@ -171,14 +207,14 @@ test('isolated offline CLI, real packer and client verification with disposable 
         attest('build',target,p.build.map(success),false);
         writeFileSync(log,p.build[0]);
         attest('owner',target,{authorized:false},false);
-        attest('runtime',target,{ ...runtimeResult(p),clientSha256:sha('keyless') },false);
+        attest('runtime',target,{ ...runtimeResult(p,evidence,target),clientSha256:sha('keyless') },false);
       }
       attest('build',target,p.build.map(success));
       attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
       attest('owner',target,{ authorized: true });
       sign(false);
       expect(existsSync(signed)).toBe(false);
-      attest('runtime',target,runtimeResult(p));
+      attest('runtime',target,runtimeResult(p,evidence,target));
       if (!i) cli(false,'sign',candidate,evidence,pem('review'),signed);
       sign(true);
       const prepare = (ok: boolean) => cli(ok,'prepare-feed',signed,evidence,feed);

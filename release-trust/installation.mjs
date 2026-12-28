@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { bytes, check, digest, exact, launchers, parse, plain, readFile, record, sha, small } from './authority.mjs';
+import { publicText } from './cleanliness.mjs';
 import { MiB } from './metadata.mjs';
 import { content } from './package.mjs';
 
@@ -33,6 +34,7 @@ function rights(row) {
     check(typeof field === 'string' && field.trim() === field && field.length > 0 && field.length <= 512 &&
       !/[\u0000-\u001f]|^(?:-|unknown|none|noassertion|n\/a|tbd|pending|unverified|неизвестно)$/i.test(field),
       'Нет проверенных данных о компоненте');
+    publicText(field);
   }
   check(row.redistribution === 'confirmed' && digest(row.rightsSha256) && digest(row.sha256) &&
     Number.isSafeInteger(row.size) && row.size >= 0 && row.size <= 2048 * MiB, 'Нет подтверждения прав или неверный SHA-256');

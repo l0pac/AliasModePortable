@@ -58,14 +58,20 @@ export function attest(dir, p, keys, role, target, result) {
   put(join(dir, role + '.json.sig'), detached(attestationDomain(role), raw, p.keys[role], keys[role]));
 }
 
-export function runtimeResult(p) {
-  return { manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)), roots: p.roots, checks: runtimeChecks.map(success) };
+export function runtimeResult(p,dir,target) {
+  const checks = runtimeChecks.map(name => {
+    const raw = bytes({ schema: 1, subject: target, manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)),
+      roots: p.roots, name, isolated: true, status: 'passed', protocolSha256: sha(name) });
+    put(join(dir,'logs',sha(raw)),raw);
+    return { ...success(name), logSha256: sha(raw) };
+  });
+  return { manifestSha256: p.manifestSha256, clientSha256: sha(bytes(p.client)), roots: p.roots, checks };
 }
 
 export function pre(dir, p, keys, files) {
   const o = p.origin;
   const target = subject(p, files);
-  attest(dir, p, keys, 'runtime', target, runtimeResult(p));
+  attest(dir, p, keys, 'runtime', target, runtimeResult(p,dir,target));
   attest(dir, p, keys, 'provenance', target, { ...o,
     base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
   attest(dir, p, keys, 'build', target, p.build.map(success));
