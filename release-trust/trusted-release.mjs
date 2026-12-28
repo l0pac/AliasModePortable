@@ -8,6 +8,11 @@ import { basename, join, resolve } from 'node:path';
 
 const MANIFEST_DOMAIN = 'aliasmode-portable-manifest-v1';
 const REVOCATION_DOMAIN = 'aliasmode-portable-revocation-v1';
+export const REQUIRED_SIGNED_MATRIX = Object.freeze([
+  'win10-x64-clean-offline', 'win11-x64-clean-offline', 'portable-move-path',
+  'removable-ntfs', 'previous-public-version', 'private-signed-predecessor',
+  'signature-and-revocation', 'archive-cleanliness-and-license-rights',
+]);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const fail = (message) => { throw new Error(`Выпуск заблокирован: ${message}`); };
 const json = (p) => JSON.parse(readFileSync(p, 'utf8'));
@@ -35,8 +40,8 @@ export function checkEvidence(e) {
       !exactSha(e.importSha) || !exactSha(e.candidateSha) || !exactSha(e.importBaseSha) ||
       !Array.isArray(e.importParents) || !e.importParents.includes(e.upstreamSha) || !e.importParents.includes(e.importBaseSha))
     fail('не совпадают точный upstream tag/SHA, import SHA или база кандидата');
-  if (!Array.isArray(e.patchHashes) || e.patchHashes.some((x) => !exactHash(x)) || !e.patchHashes.length)
-    fail('нет полного перечня SHA патчей');
+  if (!Array.isArray(e.patchHashes) || e.patchHashes.some((x) => !exactHash(x)))
+    fail('некорректный перечень SHA патчей');
   if (!e.pr || e.pr.state !== 'open' || e.pr.headSha !== e.candidateSha || e.pr.base !== 'main' || e.pr.mergeable !== true || e.pr.workflowChanges)
     fail('PR закрыт, конфликтует или содержит другой SHA');
   if (!e.review || e.review.state !== 'approved' || e.review.commitSha !== e.candidateSha ||
@@ -48,6 +53,8 @@ export function checkEvidence(e) {
     const c = byName.get(name);
     if (!c || c.sha !== e.candidateSha || c.conclusion !== 'success' || c.skipped || c.xfail || c.xpass || c.errors)
       fail(`проверка ${name} отсутствует, sha/conclusion неверны или есть skipped/xfail/xpass/errors`);
+    if (!c.counts || ['skipped', 'xfail', 'xpass', 'errors'].some((k) => c.counts[k] !== 0))
+      fail(`проверка ${name} не опубликовала подтверждённые нулевые skipped/xfail/xpass/errors`);
   }
   if (e.revoked === true) fail('кандидат или ключ отозван');
   return true;
@@ -80,8 +87,13 @@ export function collectGithubEvidence(prNumber, requiredChecks) {
   const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commit_id === head && r.user?.login !== importer);
   const runs = ghJson(`repos/l0pac/AliasModePortable/commits/${head}/check-runs?per_page=100`).check_runs ?? [];
   const files = ghRows(`repos/l0pac/AliasModePortable/pulls/${prNumber}/files?per_page=100`, '.[] | @json');
-  const checks = runs.map((r) => ({ name: r.name, sha: r.head_sha, conclusion: r.conclusion,
-    skipped: r.conclusion === 'skipped', xfail: false, xpass: false, errors: r.conclusion === 'failure' ? 1 : 0 }));
+  const checks = runs.map((r) => {
+    const match = /release-gate:\s*(\{[^\r\n]+\})/.exec(r.output?.summary ?? '');
+    let counts;
+    try { counts = match ? JSON.parse(match[1]) : null; } catch { counts = null; }
+    return { name: r.name, sha: r.head_sha, conclusion: r.conclusion,
+      skipped: r.conclusion === 'skipped', xfail: false, xpass: false, errors: r.conclusion === 'failure' ? 1 : 0, counts };
+  });
   return { schema: 1, repository: 'l0pac/AliasModePortable', upstreamTag: stamp.upstreamTag,
     upstreamSha: stamp.upstreamSha, importSha: stamp.importSha, importBaseSha: stamp.baseSha,
     importParents: importCommit.parents.map((p) => p.sha), candidateSha: head,
@@ -125,14 +137,19 @@ function signature(payload, domain, privateKey, keyId) {
   return Buffer.from(JSON.stringify({ schema: 1, domain, algorithm: 'ed25519', keyId, payloadSha256: sha(payload), signature: signature.toString('hex') }));
 }
 
-export function signBundle(bundleDir, evidence, approvalFile, privateKeyPath, rootPrivateKeyPath) {
+export function signBundle(bundleDir, evidence, approvalFile, ownerPublicKeyPath, privateKeyPath, rootPrivateKeyPath) {
   const resolved = resolve(bundleDir);
   for (const name of ['manifest.json.sig', 'revocations.json.sig', 'root-keys.json.sig'])
     if (existsSync(join(resolved, name))) fail(`подпись уже существует: ${name}`);
   const b = inspectBundle(bundleDir, evidence);
-  const approval = json(approvalFile);
+  const approvalDocument = json(approvalFile), approval = approvalDocument.approval;
   if (approval.schema !== 1 || approval.candidateSha !== evidence.candidateSha || approval.manifestSha256 !== hashFile(join(b.root, 'manifest.json')) || approval.reviewCommitSha !== evidence.candidateSha || approval.authorized !== true)
     fail('отдельное разрешение владельца не относится к этим exact SHA/manifest');
+  const ownerPayload = Buffer.from(JSON.stringify(approval));
+  if (!/^[a-f0-9]{128}$/.test(approvalDocument.signature ?? '') ||
+      !verify(null, Buffer.concat([Buffer.from('aliasmode-portable-owner-approval-v1\0'), ownerPayload]),
+        createPublicKey(readFileSync(ownerPublicKeyPath)), Buffer.from(approvalDocument.signature, 'hex')))
+    fail('подпись владельца для exact SHA не прошла проверку');
   const keys = b.keys.keys;
   const pub = createPublicKey(createPrivateKey(readFileSync(privateKeyPath)));
   const spki = pub.export({ type: 'spki', format: 'der' });
@@ -182,7 +199,8 @@ export function verifySignedMatrix(bundleDir, matrix) {
   const manifest = json(join(root, 'manifest.json'));
   const packageSha256 = hashFile(join(root, manifest.package.fileName));
   if (!matrix || matrix.schema !== 1 || matrix.manifestSha256 !== manifestSha256 || matrix.packageSha256 !== packageSha256 ||
-      !Array.isArray(matrix.required) || !matrix.required.length) fail('матрица относится к другим подписанным байтам или неполна');
+      !Array.isArray(matrix.required) || JSON.stringify([...matrix.required].sort()) !== JSON.stringify([...REQUIRED_SIGNED_MATRIX].sort()))
+    fail('матрица относится к другим подписанным байтам или не содержит полный закреплённый набор');
   for (const name of matrix.required) {
     const r = matrix.results?.find((x) => x.name === name);
     if (!r || r.manifestSha256 !== manifestSha256 || r.packageSha256 !== packageSha256 || r.status !== 'passed' ||
@@ -209,10 +227,10 @@ if (import.meta.url === `file://${process.argv[1]?.replaceAll('\\', '/')}`) {
     if (cmd === 'inspect') console.log(JSON.stringify(inspectBundle(dir, json(evidencePath)), null, 2));
     else if (cmd === 'sign') {
       const freshEvidence = collectGithubEvidence(Number(dir), json(evidencePath));
-      console.log(JSON.stringify(signBundle(process.argv[5], freshEvidence, process.argv[6], process.argv[7], process.argv[8])));
+      console.log(JSON.stringify(signBundle(process.argv[5], freshEvidence, process.argv[6], process.argv[7], process.argv[8], process.argv[9])));
     }
     else if (cmd === 'collect') console.log(JSON.stringify(collectGithubEvidence(Number(dir), json(evidencePath)), null, 2));
     else if (cmd === 'verify') { verifyBundle(dir, process.argv[4]); console.log('Подписи и SHA-256 подтверждены'); }
-    else fail('использование: inspect <bundle> <evidence.json> | collect <PR-number> <required-checks.json> | sign <PR-number> <required-checks.json> <bundle> <owner-approval.json> <release-private-key.pem> <root-private-key.pem> | verify <bundle> <pinned-root-spki-base64>');
+    else fail('использование: inspect <bundle> <evidence.json> | collect <PR-number> <required-checks.json> | sign <PR-number> <required-checks.json> <bundle> <owner-approval.json> <owner-approval-public-key.pem> <release-private-key.pem> <root-private-key.pem> | verify <bundle> <pinned-root-spki-base64>');
   } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

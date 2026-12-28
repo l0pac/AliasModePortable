@@ -26,7 +26,9 @@ jobs:
           test -n "$tag" && test "$tag" != null
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Import source without executing it
-        run: node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" '${{ steps.upstream.outputs.tag }}'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG"
       - name: Publish isolated candidate branch and pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,4 +58,4 @@ jobs:
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Upstream import $TAG" \
             --body "$body"
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+          gh workflow run upstream-candidate-check.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
