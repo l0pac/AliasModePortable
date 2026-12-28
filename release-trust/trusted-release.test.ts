@@ -26,7 +26,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
     const tool = dir('tool'), authority = dir('authority'), evidence = dir('evidence');
     const candidate = join(base,'candidate'), signed = join(base,'signed'), feed = join(base,'feed');
     const appData = dir('synthetic/roaming'), localData = dir('synthetic/local');
-    for (const module of ['trusted-release','authority','filesystem','installation','metadata','package']) {
+    for (const module of ['trusted-release','cleanliness','authority','filesystem','installation','metadata','package']) {
       copyFileSync(join(import.meta.dir,module+'.mjs'),join(tool,module+'.mjs'));
     }
     const { input, load, privateKeys } = fixture();
@@ -134,7 +134,7 @@ test('isolated offline CLI, real packer and client verification with disposable 
     const o = p.origin;
     attest('provenance',target,{ ...o, parents: [o.baseSha,o.upstreamSha], base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
     attest('build',target,p.build.map(success));
-    attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true });
+    attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
     attest('owner',target,{ authorized: true });
     cli(false,'sign',candidate,evidence,pem('review'),signed);
     expect(existsSync(signed)).toBe(false);

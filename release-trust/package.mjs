@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { bytes, check, parse, readFile } from './authority.mjs';
-import { MiB, native } from './metadata.mjs';
+import { carry, finding, scan } from './cleanliness.mjs';
+import { appPath, MiB, native } from './metadata.mjs';
 
 function image(head, kind, appVersion) {
   check(head.length >= 512 && head.readUInt16LE(0) === 0x5a4d, 'Нет MZ');
@@ -37,12 +38,11 @@ function productVersion(data) {
   }
 }
 
-// Overlap also covers markers straddling a frame boundary or UTF-16 code unit.
-const secret = /-----BEGIN [A-Z0-9 ]{0,48}(?:PRIVATE KEY|CERTIFICATE)-----|(?:gh[pousr]_|github_pat_)[a-z0-9_]{24}|AKIA[A-Z0-9]{16}|(?:api[_-]?key|access[_-]?token|password|client[_-]?secret|private[_-]?key|authorization)["']?\s{0,24}[:=]\s{0,24}["'][^"'$\s]{8}|[a-z]:[\\/]{1,2}(?:users|build|workspace|actions-runner|agent|projects|src)[\\/]|\/(?:home|Users|builds|workspace)\/[a-z0-9_.-]+\//i;
-const installer = /NullsoftInst|Nullsoft\.NSIS\.exehead|Inno Setup Setup Data/;
-
-export function content(file, next, kind, appVersion) {
+export function content(file, next, kind, appVersion, report, trust) {
   const hash = createHash('sha256');
+  let embedded = !trust;
+  const markers = trust && [bytes(trust), bytes(JSON.stringify(trust)).subarray(1,-1)];
+  let suffix = Buffer.alloc(0);
   let offset = 0, tail = Buffer.alloc(0), resource;
   check(!kind || file.size >= 512, 'Пустой PE');
   while (offset < file.size) {
@@ -51,11 +51,13 @@ export function content(file, next, kind, appVersion) {
     check(chunk.length === size, 'Размер блока не совпадает');
     hash.update(chunk);
     const sample = Buffer.concat([tail, chunk]);
-    const text = sample.toString('latin1');
-    check(!secret.test(text) && !secret.test(sample.toString('utf16le')) &&
-      !secret.test(sample.toString('utf16le', 1)), 'Обнаружен секрет, сертификат или путь сборщика');
-    if (kind || /\.(exe|dll|node)$/i.test(file.path)) check(!installer.test(text), 'Маркер установщика');
-    tail = Buffer.from(sample.subarray(-512));
+    scan(file,sample,offset-tail.length,offset+size === file.size,report);
+    if (!embedded) {
+      const probe = Buffer.concat([suffix,chunk]);
+      embedded = markers.some(marker => probe.includes(marker));
+      suffix = Buffer.from(probe.subarray(-markers[1].length));
+    }
+    tail = carry(sample);
     if (kind && offset === 0) resource = image(chunk.subarray(0,4096), kind, appVersion);
     if (resource) {
       const { start, data } = resource;
@@ -64,12 +66,13 @@ export function content(file, next, kind, appVersion) {
     }
     offset += size;
   }
+  check(embedded, 'Не найдено точное встроенное доверие updater');
   if (resource) check(resource.start + resource.data.length <= offset && productVersion(resource.data) === appVersion,
     'Неверная версия PE');
   check(hash.digest('hex') === file.sha256, 'SHA-256 файла не совпадает');
 }
 
-export function inspectPackage(path, m) {
+export function inspectPackage(path, m, report) {
   const pkg = m.package, compressed = pkg.compression === 'deflate-1m-v1';
   readFile(path, pkg.size, (take, size) => {
     const hash = createHash('sha256');
@@ -96,6 +99,7 @@ export function inspectPackage(path, m) {
         left -= n;
         return read(n);
       }
+      if (appPath(f.path)) finding(f,'runtime-name',0,false,report);
       content(f, n => {
         if (!compressed) return frame(n);
         const length = frame(4).readUInt32LE();
@@ -103,7 +107,7 @@ export function inspectPackage(path, m) {
         const result = inflateRawSync(frame(length), { maxOutputLength: n, info: true });
         check(result.engine.bytesWritten === length, 'Лишние байты в deflate');
         return result.buffer;
-      }, native.get(f.path), f.path === 'aliasmode.exe' ? m.appVersion : undefined);
+      }, native.get(f.path), f.path === 'aliasmode.exe' ? m.appVersion : undefined, report);
       check(!left, 'Лишние байты файла');
       offset += storedSize;
     }

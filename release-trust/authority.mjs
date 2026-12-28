@@ -120,7 +120,7 @@ function required(base, extra) {
 export function policy(raw, pin) {
   check(digest(pin) && sha(raw) === pin, 'Нет внешнего закрепления политики');
   const p = parse(raw);
-  exact(p, 'schema repository channel revision manifestSha256 revocationsSha256 inventorySha256 minSequence origin previous keys extraBuild extraMatrix');
+  exact(p, 'schema repository channel revision manifestSha256 revocationsSha256 inventorySha256 minSequence origin previous keys extraBuild extraMatrix decisions');
   check(p.schema === 1 && p.repository === repository && typeof p.channel === 'string' &&
     /^(stable|beta|test-[a-z0-9][a-z0-9-]{1,47})$/.test(p.channel) && revision(p.revision) &&
     [p.manifestSha256, p.revocationsSha256, p.inventorySha256].every(digest) && positive(p.minSequence), 'Неверная политика');
@@ -184,7 +184,7 @@ export function beforeSigning(p, dir, files) {
   check(bytes(read('provenance')).equals(bytes({ ...o, parents: [o.baseSha, o.upstreamSha],
     base: 'main', head: p.revision, mergeable: true, workflowChanges: false })), 'Происхождение не подтверждено');
   passed(read('build'), p.build, dir);
-  check(bytes(read('review')).equals(bytes({ pr: o.pr, reviewer: o.reviewer, approved: true })), 'Нет независимого ревью');
+  check(bytes(read('review')).equals(bytes({ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions })), 'Нет независимого ревью');
   check(bytes(read('owner')).equals(bytes({ authorized: true })), 'Нет разрешения владельца');
 }
 

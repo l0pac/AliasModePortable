@@ -13,15 +13,27 @@ export const native = new Map([
 const mandatory = [...native.keys(), 'fork-release.json', 'playwright/worker.mjs', 'playwright/playwright-worker.mjs',
   'playwright/firefox-worker.mjs', 'playwright/agent/mcp-host.mjs', 'playwright/agent/managed-host.mjs'];
 
+// Only code and documentation at known module locations can be reviewed.
+// Never exempt a directory, extension or arbitrary descendant from checks.
+const runtimeNames = [
+  /^firefox\/addons\/UBO\/js\/(?:resources\/cookie|trusted-tokens)\.js$/,
+  /^playwright\/node_modules\/cookie(?:-signature)?\/(?:index\.js|LICENSE|package\.json|README\.md|Readme\.md|SECURITY\.md|History\.md)$/,
+  /^playwright\/node_modules\/hono\/dist\/(?:(?:types|cjs)\/)?(?:utils\/cookie|helper\/cookie\/index|middleware\/cache\/index)\.(?:js|d\.ts)$/,
+  /^playwright\/node_modules\/jose\/dist\/(?:webapi|types)\/key\/generate_secret\.(?:js|d\.ts)$/,
+  /^playwright\/node_modules\/@modelcontextprotocol\/sdk\/dist\/(?:esm|cjs)\/server\/auth\/handlers\/token\.(?:js|d\.ts)(?:\.map)?$/,
+];
+
 export function appPath(path) {
   check(typeof path === 'string' && path.length <= 240, 'Неверный путь');
   const parts = path.split('/');
   check(parts.length <= 32 && (parts.length === 1 ? mandatory.includes(path) : ['firefox', 'playwright'].includes(parts[0])),
     'Недопустимый путь приложения');
+  const runtime = runtimeNames.some(re => re.test(path));
   for (const name of parts) {
     check(/^[A-Za-z0-9._@+-]{1,128}$/.test(name) && !name.endsWith('.') && !reserved.test(name) &&
-      !blocked.test(name) && !extensions.test(name) && !sensitive.test(name), 'Запрещенное имя или секрет');
+      !extensions.test(name) && (runtime || (!blocked.test(name) && !sensitive.test(name))), 'Запрещенное имя или секрет');
   }
+  return runtime;
 }
 
 function timestamp(s) {
@@ -66,7 +78,7 @@ export function manifest(raw, channel) {
   const name = pkg.fileName;
   check(typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]*\.amupkg$/.test(name) && name.length <= 160 &&
     !reserved.test(name) && !name.includes('..') && pkg.format === 'amupkg-v1' &&
-    ['raw','deflate-1m-v1'].includes(pkg.compression) && positive(pkg.size) && pkg.size > 32 && digest(pkg.sha256) &&
+    ['raw','deflate-1m-v1'].includes(pkg.compression) && positive(pkg.size) && pkg.size > 32 && pkg.size <= 2048 * MiB && digest(pkg.sha256) &&
     Array.isArray(files) && files.length <= 32768 && pkg.fileCount === files.length, 'Неверный формат пакета');
 
   let total = 0, last = '';

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { bytes, check, digest, exact, parse, plain, readFile, record, sha, small } from './authority.mjs';
@@ -42,7 +43,7 @@ function rights(row) {
 
 // The external inventory is also the exact detached-signature payload for first install.
 // Each app row covers BOTH its on-disk bytes and its uncompressed archive entry.
-export function installation(dir, raw, p, m, trust) {
+export function installation(dir, raw, p, m, trust, report) {
   check(sha(raw) === p.inventorySha256, 'Инвентарь не закреплен');
   const inventory = parse(raw);
   exact(inventory, 'schema revision manifestSha256 set files');
@@ -50,6 +51,20 @@ export function installation(dir, raw, p, m, trust) {
   check(inventory.schema === 1 && inventory.revision === m.gitRevision &&
     inventory.manifestSha256 === p.manifestSha256 && typeof set === 'string' && /^[a-f0-9]{32}$/.test(set) &&
     Array.isArray(files), 'Инвентарь другого выпуска');
+  for (const row of files) rights(row);
+  for (const id of new Set(files.map(f => f.rightsSha256))) record(join(trust,'rights'),id);
+  const actual = inspectTree(dir,set,m,report,p.client);
+  check(files.length === actual.length, 'Неверное число компонентов');
+  for (const [i,row] of files.entries()) {
+    const f = actual[i];
+    check(row.path === f.path && row.size === f.size && row.sha256 === f.sha256, 'Нет точного соответствия инвентарю');
+  }
+  return actual.map(f => ({ ...f, path: 'install/' + f.path }));
+}
+
+// Diagnostic inspection does not create an inventory or assert redistribution rights.
+export function inspectTree(dir,set,m,report,client) {
+  check(typeof set === 'string' && /^[a-f0-9]{32}$/.test(set), 'Неверная пара');
   const pair = 'sets/' + set;
   const payload = JSON.stringify({ schema: 1, active: { key: set }, tx: null });
   const expected = new Map([
@@ -61,23 +76,28 @@ export function installation(dir, raw, p, m, trust) {
   ]);
   const app = new Map(m.files.map(f => [pair + '/app/' + f.path, f]));
   const paths = [...launchers.keys(), ...licenses, ...expected.keys(), ...app.keys()].sort();
-  check(files.length === paths.length, 'Неверное число компонентов');
-  for (const row of files) rights(row);
-  for (const id of new Set(files.map(f => f.rightsSha256))) record(join(trust,'rights'),id);
   checkTree(dir, paths, pair + '/data');
-  for (const [i, row] of files.entries()) {
-    const path = paths[i];
-    check(row.path === path, 'Нет точного соответствия инвентарю');
+  return paths.map(path => {
     const full = join(dir,path);
     if (expected.has(path)) {
       const data = expected.get(path);
-      check(small(full,1024).equals(data) && data.length === row.size && sha(data) === row.sha256, 'Изменено состояние установки');
-    } else {
-      const f = app.get(path);
-      if (f) check(row.size === f.size && row.sha256 === f.sha256, 'Различаются приложение и пакет');
-      else check(row.size > 0, 'Пустой компонент корня');
-      readFile(full, row.size, read => content(row, read, launchers.get(path)));
+      check(small(full,1024).equals(data), 'Изменено состояние установки');
+      return { path, size: data.length, sha256: sha(data) };
     }
-  }
-  return files.map(({ path, size, sha256 }) => ({ path: 'install/' + path, size, sha256 }));
+    const f = app.get(path);
+    if (f) {
+      readFile(full, f.size, read => content(f,read,undefined,undefined,report));
+      return { ...f, path };
+    }
+    const size = Number(plain(full).size);
+    check(size > 0 && size <= 2048 * MiB, 'Неверный размер компонента');
+    const sha256 = readFile(full,size,read => {
+      const hash = createHash('sha256');
+      for (let left = size; left > 0; left -= MiB) hash.update(read(Math.min(left,MiB)));
+      return hash.digest('hex');
+    });
+    readFile(full,size,read => content({ path: 'install/' + path, size, sha256 },read,launchers.get(path),
+      undefined,report,path === 'AliasModeUpdate.exe' ? client : undefined));
+    return { path, size, sha256 };
+  });
 }

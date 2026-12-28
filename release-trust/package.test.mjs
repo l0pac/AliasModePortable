@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { bytes, sha } from './authority.mjs';
 import { allowed, appPath, MiB, revocations, upgrade } from './metadata.mjs';
+import { decisions, scan } from './cleanliness.mjs';
 import { inspectPackage } from './package.mjs';
 
 test('independent reader checks frames, paths, index, payload and uncompressed hashes', t => {
@@ -86,4 +87,29 @@ test('release selectors, revocation time, key, sequence and upgrade order', () =
   assert.throws(run);
   upgrade({ forkBuild: 1, appVersion: '1.0.0-beta.82' },m);
   assert.throws(() => upgrade(m,{ forkBuild: 3, appVersion: '1.0.0-beta.82' }));
+});
+
+
+test('only exact reviewed findings can pass, never secrets or absolute build paths', () => {
+  for (const path of ['firefox/addons/UBO/js/resources/cookie.js','firefox/addons/UBO/js/trusted-tokens.js',
+    'playwright/node_modules/hono/dist/middleware/cache/index.js']) assert.equal(appPath(path),true);
+  for (const path of ['firefox/cookie.js','firefox/addons/UBO/js/trusted-tokens.json',
+    'playwright/node_modules/cookie/data.json']) assert.throws(() => appPath(path));
+  function run(text) {
+    const file = { path: 'firefox/xul.dll', sha256: sha(text) }, rows = [];
+    const read = report => scan(file,Buffer.from(text),0,true,report);
+    read(f => rows.push(f));
+    assert.equal(rows.length,1);
+    const apply = patch => {
+      const review = decisions([{ ...rows[0], ...patch }]);
+      read(review.report);
+      review.finish();
+    };
+    for (const patch of [{ offset: 99 },{ sha256: sha('other') },{ path: 'firefox/y.dll' },{ rule: '*' }])
+      assert.throws(() => apply(patch));
+    return () => apply({});
+  }
+  for (const text of ['C:\\Users\\','AKIAabCDefGHijKLmnop','"-----BEGIN PRIVATE KEY-----"']) run(text)();
+  for (const text of ['C:\\Users\\name\\project','/home/runner/src/file','password="test-secret"',
+    'AKIAABCDEFGHIJKLMNOP','-----BEGIN PRIVATE KEY-----\nabc']) assert.throws(run(text));
 });

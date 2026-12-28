@@ -24,7 +24,28 @@ export function disjoint(...paths) {
 
 // Node cannot enumerate NTFS streams. Only start the host-pinned PowerShell 7
 // from Program Files. No shell, profile, interpolated script or candidate cwd.
-export function checkStreams(roots) {
+export function preflight(inputs, output) {
+  const paths = inputs.map(([path]) => resolve(path));
+  if (output) paths.push(resolve(output));
+  for (const path of paths) {
+    if (process.platform === 'win32') {
+      check(/^[A-Za-z]:\\[^:]+$/.test(path) && !path.split('\\').some(n => /[. ]$/.test(n)),
+        'Требуется локальный путь без ADS');
+      for (const name of ['OneDrive','OneDriveConsumer','OneDriveCommercial']) {
+        if (process.env[name]) disjoint(path,resolve(process.env[name]));
+      }
+    }
+  }
+  disjoint(...paths);
+  checkStreams(paths.slice(0,inputs.length),output ? [dirname(resolve(output))] : []);
+  for (const [path,dir] of inputs) physical(path,dir);
+  if (output) {
+    physical(dirname(resolve(output)));
+    check(!existsSync(output),'Требуется новый каталог');
+  }
+}
+
+function checkStreams(roots, parents) {
   if (process.platform !== 'win32') return;
   const exe = process.env.ALIASMODE_TRUSTED_PWSH;
   check(exe && isAbsolute(exe) && /^[a-z]:\\Program Files\\(?:PowerShell\\7|WindowsApps\\Microsoft\.PowerShell_[\w.]+)\\pwsh\.exe$/i.test(exe)
@@ -32,21 +53,32 @@ export function checkStreams(roots) {
   const script = String.raw`
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion -lt [version]'7.2') { exit 2 }
-    function Check-Path([string]$path) {
+    function Check-Path([string]$path, [bool]$tree = $true) {
       $item = Get-Item -LiteralPath $path -Force
       if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 3 }
       foreach ($s in (Get-Item -LiteralPath $path -Stream * -Force)) {
         if ($s.Stream -ne ':$DATA') { exit 4 }
       }
-      if ($item.PSIsContainer) {
+      if ($tree -and $item.PSIsContainer) {
         foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($path)) { Check-Path $child }
       }
     }
-    foreach ($root in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { Check-Path $root }
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    $req = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    foreach ($root in ($req.roots + $req.parents)) {
+      $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+      if ($drive.DriveType -notin 'Fixed','Removable' -or $drive.DriveFormat -ne 'NTFS') { exit 5 }
+      $path = $drive.Name
+      foreach ($part in $root.Substring($path.Length).Split('\',[StringSplitOptions]::RemoveEmptyEntries)) {
+        $path = [IO.Path]::Combine($path,$part)
+        Check-Path $path $false
+      }
+    }
+    foreach ($root in $req.roots) { Check-Path $root }
     [Console]::Write('ok')
   `;
   const r = spawnSync(exe, ['-NoLogo','-NoProfile','-NonInteractive','-Command',script], {
-    input: JSON.stringify(roots), encoding: 'utf8', windowsHide: true, cwd: dirname(exe),
+    input: JSON.stringify({ roots,parents }), encoding: 'utf8', windowsHide: true, cwd: dirname(exe),
     env: { ...process.env, POWERSHELL_TELEMETRY_OPTOUT: '1' },
   });
   check(r.status === 0 && r.stdout === 'ok', 'Потоки NTFS, перенаправление или ошибка проверки PowerShell');

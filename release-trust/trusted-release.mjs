@@ -2,10 +2,11 @@
 // Offline entry point. Install only the pinned production .mjs files on the trusted host.
 import { createPrivateKey } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterSigning, attestationDomain, authenticate, beforeSigning, bytes, check, detached, installDomain,
   manifestDomain, parse, policy, revocationDomain, sha, small, subject } from './authority.mjs';
-import { checkStreams, copyChecked, disjoint, physical, stage, writeNew } from './filesystem.mjs';
+import { decisions } from './cleanliness.mjs';
+import { preflight, copyChecked, physical, stage, writeNew } from './filesystem.mjs';
 import { installation, names } from './installation.mjs';
 import { allowed, manifest, MiB, revocations, upgrade } from './metadata.mjs';
 import { inspectPackage } from './package.mjs';
@@ -55,8 +56,10 @@ function inspect(p, dir, trust, signed) {
   }
   names(dir,[manifestName,m.package.fileName,'install',...(signed ? external.map(([n]) => n) : []),
     ...signatures.map(f => f.path)]);
-  const root = installation(join(dir,'install'), inv,p,m,trust);
-  inspectPackage(join(dir,m.package.fileName),m);
+  const review = decisions(p.decisions);
+  const root = installation(join(dir,'install'), inv,p,m,trust,review.report);
+  inspectPackage(join(dir,m.package.fileName),m,review.report);
+  review.finish();
   const source = [file(manifestName,raw),packageFile(m),...root];
   const unsigned = sorted([...source,...external.map(([n,data]) => file(n,data))]);
   const frozen = sorted([...unsigned,...signatures]);
@@ -67,7 +70,6 @@ function signBundle(p, trust, dir, evidence, pem, output) {
   const a = inspect(p,dir,trust,false);
   beforeSigning(p,evidence,a.unsigned);
   if (p.previous) previous(p,trust,a.list,a.m);
-  checkStreams(p.previous ? [dir,join(trust,'previous')] : [dir]);
   stage(output, temp => {
     copyChecked(dir,temp,a.source);
     mkdirSync(join(temp,'install','sets',parse(a.inv).set,'data'));
@@ -81,14 +83,14 @@ function signBundle(p, trust, dir, evidence, pem, output) {
   });
 }
 
-function feed(dir, output, a) {
+function feed(p, dir, output, a) {
   const feedNames = [manifestName,manifestName + '.sig',listName,listName + '.sig',a.m.package.fileName];
   const files = a.frozen.filter(f => feedNames.includes(f.path));
   stage(output,temp => {
     copyChecked(dir,temp,files);
     names(temp,feedNames);
     for (const f of files) {
-      if (f.path === a.m.package.fileName) inspectPackage(join(temp,f.path),a.m);
+      if (f.path === a.m.package.fileName) inspectPackage(join(temp,f.path),a.m,decisions(p.decisions).report);
       else check(sha(small(join(temp,f.path),8 * MiB)) === f.sha256, 'Изменена лента');
     }
   });
@@ -101,7 +103,17 @@ const arity = new Map([
 
 function run([cmd, trustDir, pin, ...args]) {
   check(arity.get(cmd) === args.length && trustDir && pin, 'Команды и параметры см. в README.md');
-  const trust = physical(trustDir);
+  const trust = resolve(trustDir);
+  const output = (cmd === 'sign' || cmd === 'prepare-feed') ? resolve(args.at(-1)) : null;
+  const inputs = [[trust,true]];
+  if (cmd === 'sign-revocations') inputs.push([args[0],false]);
+  else if (cmd === 'attest') inputs.push([dirname(args[1]),true],[args[2],false]);
+  else {
+    inputs.push([args[0],true]);
+    if (args[1]) inputs.push([args[1],true]);
+    if (cmd === 'sign' || cmd === 'verify-install') inputs.push([args[2],cmd === 'verify-install']);
+  }
+  preflight(inputs,output);
   const p = policy(small(join(trust,'policy.json')),pin);
   if (cmd === 'sign-revocations') {
     const raw = small(join(trust,listName),256 * 1024);
@@ -122,31 +134,25 @@ function run([cmd, trustDir, pin, ...args]) {
 
   const dir = physical(args[0]);
   const evidence = args[1] && physical(args[1]);
-  const output = (cmd === 'sign' || cmd === 'prepare-feed') ? resolve(args.at(-1)) : null;
-  disjoint(...[trust,dir,evidence,output].filter(Boolean));
   if (cmd === 'inspect') {
     const a = inspect(p,dir,trust,false);
-    checkStreams([dir]);
     return subject(p,a.unsigned);
   }
   if (cmd === 'sign') {
-    disjoint(dir,physical(args[2],false));
     return signBundle(p,trust,dir,evidence,args[2],output);
   }
 
   const a = inspect(p,dir,trust,true);
   beforeSigning(p,evidence,a.unsigned);
   const old = previous(p,trust,a.list,a.m);
-  checkStreams([dir,join(trust,'previous')]);
   const target = { ...subject(p,a.frozen), previousSha256: sha(bytes(old)) };
   if (cmd === 'inspect-signed') return target;
   afterSigning(p,evidence,a.frozen,old);
   if (cmd === 'verify-install') {
     const copy = physical(args[2]);
-    installation(copy,a.inv,p,a.m,trust);
-    checkStreams([copy]);
+    installation(copy,a.inv,p,a.m,trust,decisions(p.decisions).report);
   }
-  if (cmd === 'prepare-feed') feed(dir,output,a);
+  if (cmd === 'prepare-feed') feed(p,dir,output,a);
   return target;
 }
 

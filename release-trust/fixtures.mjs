@@ -20,7 +20,7 @@ export function fixture() {
     manifestSha256: sha('manifest'), revocationsSha256: sha('revocations'), inventorySha256: sha('inventory'),
     minSequence: 1, origin: { pr: 1, upstreamTag: 'v1', upstreamSha: revision('upstream'), importSha: revision('import'),
       baseSha: revision('base'), patchHashes: [], author: 'importer', reviewer: 'independent' },
-    previous: { visibility: 'private', manifestSha256: sha('previous') }, keys, extraBuild: [], extraMatrix: [],
+    previous: { visibility: 'private', manifestSha256: sha('previous') }, keys, extraBuild: [], extraMatrix: [], decisions: [],
   };
   return { input, privateKeys, load: () => policy(bytes(input), sha(bytes(input))) };
 }
@@ -40,6 +40,6 @@ export function pre(dir, p, keys, files) {
   attest(dir, p, keys, 'provenance', target, { ...o, parents: [o.baseSha, o.upstreamSha],
     base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
   attest(dir, p, keys, 'build', target, p.build.map(success));
-  attest(dir, p, keys, 'review', target, { pr: o.pr, reviewer: o.reviewer, approved: true });
+  attest(dir, p, keys, 'review', target, { pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
   attest(dir, p, keys, 'owner', target, { authorized: true });
 }
