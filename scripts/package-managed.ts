@@ -1,0 +1,110 @@
+/** Produce one directly extractable Windows x64 test ZIP. Never run its contents here. */
+import { constants, copyFileSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { marker } from "../portable/layout.ts";
+import { select } from "../portable/managed-contract.ts";
+import {
+  inspectPeFileOnDisk, parseForkReleaseIdentity, REQUIRED_APP_FILES, REQUIRED_NATIVE_BINARIES,
+  validateRelativeAppPath,
+} from "../portable/update/contract.ts";
+import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
+import { inventory, treeHash } from "../portable/update/tree.ts";
+import { hashFileOnDisk } from "../portable/update/verify.ts";
+import { windowsHostFs as host } from "../portable/update/windows.ts";
+
+function exact(dir: string, names: string[]) {
+  host.plain(dir, true);
+  if (JSON.stringify(readdirSync(dir).sort()) !== JSON.stringify(names.sort())) {
+    throw new Error("Missing or unexpected portable components in " + dir);
+  }
+}
+
+const launchers = ["AliasModePortable.exe", "AliasModeUpdate.exe", "aliasmode-cli.exe", "aliasmode-mcp.exe"];
+const locks = ["access.lock", "gate.lock", "session.lock"];
+
+export function checkPackage(root: string, sha: string) {
+  host.physicalPath(root, true);
+  exact(root, [...launchers, ...locks, marker, "current.json", "journal.json", "sets", "LICENSE", "NOTICE", "firefox-data", "web"]);
+  exact(join(root, "firefox-data"), ["LICENSE"]);
+  exact(join(root, "web"), ["fonts"]);
+  exact(join(root, "web/fonts"), ["Inter-LICENSE.txt"]);
+  for (const file of ["LICENSE", "NOTICE", "firefox-data/LICENSE", "web/fonts/Inter-LICENSE.txt"]) {
+    if (!host.plain(join(root, file), false)) throw new Error("Empty " + file);
+  }
+  for (const lock of locks) if (host.plain(join(root, lock), false)) throw new Error("Dirty " + lock);
+  const sets = join(root, "sets");
+  host.plain(sets, true);
+  const [key] = readdirSync(sets);
+  if (!key || !/^[0-9a-f]{32}$/.test(key)) throw new Error("Missing managed set");
+  exact(sets, [key]);
+  const { app, data, pair } = select(root, join(sets, key, "app"), (path, dir = false) => host.plain(path, dir));
+  exact(pair, ["app", "data", originFile]);
+  exact(data, []);
+  exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "firefox", "playwright"]);
+  const release = host.readSmallFile(join(app, "fork-release.json"), 4096);
+  const identity = parseForkReleaseIdentity(release);
+  if (identity.channel !== "test-local" || identity.gitRevision !== sha ||
+      host.readSmallFile(join(pair, originFile), 1024).toString() !== bootstrapOrigin(release)) {
+    throw new Error("Expected fresh test-local package at " + sha);
+  }
+  for (const entry of inventory(app)) {
+    if (!entry.dir) validateRelativeAppPath(entry.path);
+  }
+  for (const file of [
+    ...REQUIRED_APP_FILES, "firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja",
+    ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",
+      "playwright-runner.mjs", "runtime-client.mjs"].map(name => "playwright/agent/" + name),
+    ...["playwright", "playwright-core", "ws", "@modelcontextprotocol/sdk", "@playwright/mcp"]
+      .map(name => "playwright/node_modules/" + name + "/package.json"),
+  ]) {
+    if (!host.plain(join(app, file), false)) throw new Error("Empty " + file);
+  }
+  for (const file of launchers) {
+    const path = join(root, file);
+    host.plain(path, false);
+    inspectPeFileOnDisk(path, { isDll: false, subsystem: file === "AliasModePortable.exe" ? 2 : 3 });
+  }
+  for (const [file, requirement] of REQUIRED_NATIVE_BINARIES) {
+    inspectPeFileOnDisk(join(app, file), requirement, identity.appVersion);
+  }
+}
+
+export function packageManaged(name: string, sha: string) {
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(name) || !/^[0-9a-f]{40}$/.test(sha)) {
+    throw new Error("Usage: bun scripts/package-managed.ts <dist-directory-name> <full-commit-sha>");
+  }
+  const root = resolve("dist", name);
+  const zip = root + ".zip";
+  if ([zip, zip + ".sha256", root + ".unpacked"].some(path => host.exists(path))) {
+    throw new Error("Use a new output name");
+  }
+  checkPackage(root, sha);
+  const expected = host.readSmallFile(root + ".tree-sha256", 64).toString();
+  if (treeHash(root) !== expected) throw new Error("Package changed since assembly");
+  const scratch = mkdtempSync(resolve("dist", ".zip-"));
+  const archive = join(scratch, "package.zip");
+  const extracted = join(scratch, "unpacked");
+  try {
+    // ZipFile preserves empty directories including sets/<id>/data and hidden files.
+    const run = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-Command", [
+      "$ErrorActionPreference = 'Stop'",
+      "[IO.Compression.ZipFile]::CreateFromDirectory($env:SOURCE_DIR, $env:ZIP_FILE, 'Fastest', $false)",
+      "[IO.Compression.ZipFile]::ExtractToDirectory($env:ZIP_FILE, $env:EXTRACT_DIR)",
+    ].join("\n")], {
+      env: { ...process.env, SOURCE_DIR: root, ZIP_FILE: archive, EXTRACT_DIR: extracted },
+      stdout: "inherit", stderr: "inherit",
+    });
+    if (run.exitCode !== 0) throw new Error("ZIP round trip failed");
+    checkPackage(extracted, sha);
+    if (treeHash(extracted) !== expected) throw new Error("Extracted tree differs from build");
+    host.publishDirectory(extracted, root + ".unpacked");
+    copyFileSync(archive, zip, constants.COPYFILE_EXCL);
+    const digest = hashFileOnDisk(zip);
+    if (digest !== hashFileOnDisk(archive)) throw new Error("Saved ZIP differs from verified archive");
+    const line = digest + "  " + name + ".zip\n";
+    writeFileSync(zip + ".sha256", line, { flag: "wx" });
+    console.log("Verified " + sha + "\n" + line);
+  } finally { host.removeStagingTree(scratch); }
+}
+
+if (import.meta.main) packageManaged(process.argv[2] ?? "", process.argv[3] ?? "");

@@ -90,6 +90,12 @@ async function assemble(destination: string, profile: "debug" | "release", trust
       trustJson: trust.trustJson,
     });
   } else copy(join(repo, "portable", marker), join(stage, marker));
+  // Keep the receipt outside the installation. Packaging can detect even a
+  // single added, changed or missing runtime file before it reads the tree.
+  if (process.argv.includes("--record-tree")) {
+    const { treeHash } = await import("../portable/update/tree.ts");
+    writeFileSync(out + ".tree-sha256", treeHash(stage), { flag: "wx" });
+  }
   renameSync(stage, out);
   console.log(out);
 }

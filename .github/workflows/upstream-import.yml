@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   import:
-    if: vars.UPSTREAM_IMPORT_ENABLED == 'true'
+    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -88,7 +88,7 @@ jobs:
 
   publish:
     needs: import
-    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && needs.import.result == 'success'
+    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.import.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

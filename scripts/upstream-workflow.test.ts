@@ -1,12 +1,34 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const workflow = (name: string) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
 
 describe('upstream automation trust boundary', () => {
+  test('local test workflow uploads a directly downloadable ZIP from the exact event commit', () => {
+    const source = workflow('portable-test-local.yml');
+    expect(source).toContain('workflow_dispatch:');
+    expect(source).toContain('push:\n    branches: [feat/portable-launcher]');
+    expect(source).toContain('permissions:\n  contents: read');
+    expect(source).toContain('ref: ${{ github.sha }}');
+    expect(source).toContain('persist-credentials: false');
+    expect(source).toContain('ALIASMODE_FORK_CHANNEL: test-local');
+    expect(source).toContain('portable:build --managed --debug --record-tree');
+    expect(source).toContain('bun scripts/package-managed.ts $name $env:GITHUB_SHA');
+    expect(source).toContain('Get-FileHash');
+    expect(source).toContain('GITHUB_STEP_SUMMARY');
+    expect(source).toContain('actions/upload-artifact@v7');
+    expect(source).toContain('archive: false');
+    expect(source).not.toMatch(/secrets\.|: write|--update-trust-file|gh release|git push|pull_request/);
+  });
+
   test('import retries use an ancestor Git object and never checkout existing import content', () => {
     const source = workflow('upstream-import.yml');
-    expect(source).toContain("if: vars.UPSTREAM_IMPORT_ENABLED == 'true'");
+    const gates = source.match(/^    if: .+$/gm);
+    const gate = "    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && github.ref == 'refs/heads/main'";
+    expect(gates).toEqual([gate, gate + " && needs.import.result == 'success'"]);
     expect(source).toContain('persist-credentials: false');
     expect(source).toContain('contents: read');
     expect(source).toContain('--base upstream-candidate');
@@ -33,6 +55,15 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('node scripts/upstream-import.mjs');
     expect(source).toContain("test \"$(jq -er '.importSha' \"$RUNNER_TEMP/recreated-import.json\")\" = \"$EXPECTED_SHA\"");
     expect(source).toContain('ref: ${{ needs.validate-candidate.outputs.verified_sha }}');
+    const writer = source.split(/^      - /m).find(step => step.includes('echo "verified_sha=$EXPECTED_SHA"'));
+    expect(writer).toContain('id: recreate');
+    expect(source).toContain('verified_sha: ${{ steps.recreate.outputs.verified_sha }}');
+    expect(source).toContain('tag: ${{ steps.validate.outputs.tag }}');
+    expect(source).toMatch(/bun install --frozen-lockfile[\s\S]*node \.\.\/checks\/scripts\/verify-tracked\.mjs[\s\S]*Assert-ExactTree\s+bun test/);
+    expect(source).toContain('bun ../checks/scripts/package-managed.ts "upstream-$env:EXPECTED_SHA" $env:EXPECTED_SHA');
+    const upload = source.split('      - name: Upload managed package')[1]!;
+    expect(upload).not.toContain('always()');
+    expect(upload).toContain('verified_sha }}.zip');
     expect(source).toContain('runs-on: windows-2022');
     expect(source).toContain('contents/UPSTREAM_IMPORT.json?ref=$head');
     expect(source).toContain('repos/$head_repo/git/commits/$head');
@@ -48,6 +79,29 @@ describe('upstream automation trust boundary', () => {
     expect(source).not.toContain('contents: write');
     expect(source).not.toContain('pull_request_target');
     expect(source).not.toContain('secrets.');
+  });
+
+  test('actual tracked bytes are checked even when an install hides an edit from Git', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'tracked-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+    try {
+      git('init', '-q');
+      git('config', 'core.autocrlf', 'false');
+      const file = 'source with spaces.ts';
+      writeFileSync(join(cwd, file), 'original\n');
+      git('add', '--', file);
+      git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+      const sha = git('rev-parse', 'HEAD');
+      const verify = () => spawnSync('node', [join(import.meta.dir, 'verify-tracked.mjs'), sha],
+        { cwd, encoding: 'utf8', windowsHide: true });
+      expect(verify().status).toBe(0);
+      git('update-index', '--skip-worktree', file);
+      writeFileSync(join(cwd, file), 'modified\n');
+      expect(git('status', '--porcelain')).toBe('');
+      const result = verify();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('Tracked bytes changed: ' + file);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   test('import writes Git objects and an isolated index, never merges into the checkout', () => {

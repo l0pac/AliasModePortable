@@ -1,0 +1,70 @@
+name: Portable test-local Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/portable-launcher]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      ALIASMODE_FORK_CHANNEL: test-local
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "5"
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+      - name: Verify event commit and prepare dependencies
+        shell: pwsh
+        run: |
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Unexpected checkout' }
+          bun install --frozen-lockfile
+          if ($LASTEXITCODE) { throw 'Dependency install failed' }
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Install changed source' }
+          $file = 'aliasmode-159.0-beta.43-win.x86_64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP $file
+          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/$file" -o $archive
+          if ($LASTEXITCODE) { throw 'Firefox download failed' }
+          "ALIASMODE_FIREFOX_ARCHIVE=$archive" | Add-Content $env:GITHUB_ENV
+      - name: Check packaging with synthetic files
+        run: bun test ./scripts/package-managed.integration.ts
+      - name: Build, extract and verify the clean managed package
+        id: package
+        shell: pwsh
+        run: |
+          $name = "AliasModePortable-x64-$($env:GITHUB_SHA.Substring(0,12))"
+          bun run portable:build --managed --debug --record-tree --output-name $name
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
+          if ($LASTEXITCODE) { throw 'Build changed source' }
+          bun scripts/package-managed.ts $name $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Invalid package' }
+          $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content "dist/$name.zip.sha256" -Raw).Trim() -cne "$hash  $name.zip") { throw 'ZIP hash mismatch' }
+          "zip=dist/$name.zip" | Add-Content $env:GITHUB_OUTPUT
+          "Commit $env:GITHUB_SHA", "", "$name.zip SHA256 $hash" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Downloadable test ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.zip }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

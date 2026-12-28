@@ -2,6 +2,26 @@
 
 Это локальная тестовая сборка beta.81. Целевые системы - Windows 10 и 11 x64, локальные и съёмные тома NTFS. Нужен уже установленный WebView2. Проверка типа тома при запуске не заменяет испытаний на реальном съёмном носителе. Сетевые пути и другие файловые системы не поддерживаются. Не помещайте комплект в синхронизируемую папку.
 
+## Тестовый ZIP без ключей
+
+В Actions откройте **Portable test-local Windows x64**. Сборка запускается при push в `feat/portable-launcher` и вручную через **Run workflow**, когда workflow есть в основной ветке. Выберите запуск нужного коммита, скачайте ZIP из **Artifacts** и сравните `Get-FileHash .\имя.zip -Algorithm SHA256` со значением в **Summary**. Срок хранения - 7 дней. Канал `test-local` не получает подписанные обновления.
+
+Распакуйте ZIP один раз в новую пустую папку на NTFS, например `C:\AMTest`. Запустите корневой `AliasModePortable.exe`. Используйте только вымышленный профиль. Не смешивайте файлы с другой установкой.
+
+Для локальной сборки в PowerShell 7 нужны Bun 1.2.21, Rust MSVC и [подготовленные зависимости и архив Firefox](README.md#local-checks). В чистой рабочей копии выполните
+
+```powershell
+$env:PATH = "$PSHOME;$env:PATH"
+$env:ALIASMODE_FORK_CHANNEL = 'test-local'
+$sha = git rev-parse HEAD
+$name = "AM-x64-$($sha.Substring(0,12))-$(Get-Date -Format HHmmss)"
+bun run portable:build --managed --debug --record-tree --output-name $name
+bun scripts/package-managed.ts $name $sha
+pwsh -NoProfile -File scripts/test-portable.ps1 -Managed -Package "dist\$name.unpacked"
+```
+
+Для уже подготовленного локального кэша добавьте `--offline` в команду сборки. Скрипт сверяет комплект с контрольной суммой дерева до и после распаковки. ZIP, файл `.zip.sha256` и распакованная копия остаются в `dist`.
+
 ## Запуск копии
 
 1. Скопируйте **всю** папку комплекта в пустое место. Оставьте исходный комплект чистым. Пока используйте только вымышленные профили.
