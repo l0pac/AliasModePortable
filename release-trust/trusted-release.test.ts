@@ -8,12 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_CHANNEL, TEST_NOW_ISO } from '../portable/update/test-fixtures.ts';
 import { buildForkReleaseIdentity, buildRevocationList } from '../portable/update/contract.ts';
-import { packManagedRelease, signPinnedArtifact } from '../portable/update/release.ts';
+import { packManagedRelease } from '../portable/update/release.ts';
 import { parseAndValidateTrustConfig } from '../portable/update/trust.ts';
 import { verifyUpdatePackage } from '../portable/update/verify.ts';
 import { createPortableTestHostFs } from '../portable/update/windows.ts';
-import { bytes, sha } from './authority.mjs';
-import { fixture, put, revision, success } from './fixtures.mjs';
+import { bytes, runtimeChecks, sha } from './authority.mjs';
+import { clientKey, fixture, put, runtimeResult, success } from './fixtures.mjs';
 
 test('isolated offline CLI, real packer and client verification with disposable Ed25519 keys', () => {
   const base = mkdtempSync(join(tmpdir(),'release-cli-'));
@@ -23,72 +23,12 @@ test('isolated offline CLI, real packer and client verification with disposable 
     return path;
   };
   try {
-    const tool = dir('tool'), authority = dir('authority'), evidence = dir('evidence');
-    const candidate = join(base,'candidate'), signed = join(base,'signed'), feed = join(base,'feed');
+    const tool = dir('tool');
     const appData = dir('synthetic/roaming'), localData = dir('synthetic/local');
     for (const module of ['trusted-release','cleanliness','authority','filesystem','installation','metadata','package']) {
       copyFileSync(join(import.meta.dir,module+'.mjs'),join(tool,module+'.mjs'));
     }
-    const { input, load, privateKeys } = fixture();
-    const pem = (role: string) => join(base,role+'.pem');
-    for (const [role,key] of Object.entries(privateKeys)) {
-      writeFileSync(pem(role), key.export({ type: 'pkcs8', format: 'pem' }));
-    }
     const host = createPortableTestHostFs();
-    function pack(build: number, output: string) {
-      const appVersion = '0.1.0-beta.' + (80+build);
-      const src = buildSyntheticCleanManagedRoot(join(base, 'build'+build), appVersion, build === 2 ? 1100000 : 0);
-      const options = { channel: TEST_CHANNEL, appVersion, forkBuild: build, gitRevision: build === 2 ? input.revision : revision('prev'),
-        publishedAt: TEST_NOW_ISO, minRevocationSequence: 1 };
-      const path = join(src.appDir,'fork-release.json');
-      put(path,buildForkReleaseIdentity(options));
-      markBootstrap(path);
-      put(join(src.root,'AliasModeUpdate.exe'),syntheticPeX64({ subsystem: 3 }));
-      for (const name of ['firefox-data/LICENSE','web/fonts/Inter-LICENSE.txt']) {
-        mkdirSync(join(src.root,name,'..'),{ recursive: true });
-        writeFileSync(join(src.root,name),'synthetic notice');
-      }
-      const result = packManagedRelease({ sourceManagedRoot: src.root, outputDir: output, ...options,
-        compression: build === 1 ? 'raw' : 'deflate-1m-v1', expectedFirefoxSha256: src.firefoxSha, host });
-      return { src, ...result };
-    }
-    const old = pack(1,join(authority,'previous'));
-    signPinnedArtifact({ kind: 'manifest', artifactPath: old.manifestPath, expectedSha256: old.manifestSha256,
-      privateKey: privateKeys.release!, outputSigPath: old.manifestPath+'.sig', host });
-    input.previous.manifestSha256 = old.manifestSha256;
-    const next = pack(2,candidate);
-    const install = join(candidate,'install');
-    renameSync(next.src.root,install);
-    input.manifestSha256 = next.manifestSha256;
-    const time = (ms: number) => new Date(Date.now()+ms).toISOString().replace(/\.\d{3}Z$/,'Z');
-    const list = buildRevocationList({ channel: TEST_CHANNEL, sequence: 1, issuedAt: time(-60000), expiresAt: time(3600000),
-      revokedKeys: [], revokedReleases: [] });
-    put(join(authority,'revocations.json'),list);
-    input.revocationsSha256 = sha(bytes(list));
-    const paths: string[] = [];
-    function walk(prefix: string) {
-      for (const d of readdirSync(join(install,prefix), { withFileTypes: true })) {
-        if (d.isDirectory()) walk(prefix + d.name + '/');
-        else paths.push(prefix+d.name);
-      }
-    }
-    walk('');
-    const files = paths.sort().map(path => {
-      const data = readFileSync(join(install,path));
-      return { path, size: data.length, sha256: sha(data), component: 'synthetic-only', version: '1',
-        source: 'test-fixture', license: 'test-only', redistribution: 'confirmed', rightsSha256: sha('synthetic fixture only') };
-    });
-    const inventory = { schema: 1, revision: input.revision, manifestSha256: next.manifestSha256, set: next.src.activeKey, files };
-    function pin() {
-      put(join(authority,'installation.json'),inventory);
-      input.inventorySha256 = sha(bytes(inventory));
-      put(join(authority,'policy.json'),input);
-      return load();
-    }
-    const p = pin();
-    const logs = dir('evidence/logs');
-    for (const name of [...p.build,...p.matrix]) writeFileSync(join(logs,sha(name)),name);
-    let policyPin = p.pin;
     const env: NodeJS.ProcessEnv = { ...process.env, APPDATA: appData, LOCALAPPDATA: localData };
     if (process.platform === 'win32' && !env.ALIASMODE_TRUSTED_PWSH) {
       const standard = join(env.ProgramFiles!, 'PowerShell', '7', 'pwsh.exe');
@@ -101,96 +41,211 @@ test('isolated offline CLI, real packer and client verification with disposable 
         env.ALIASMODE_TRUSTED_PWSH = join(probe.stdout.trim(),'pwsh.exe');
       }
     }
-    function cli(ok: boolean, cmd: string, ...args: string[]) {
-      const r = spawnSync('node',[join(tool,'trusted-release.mjs'),cmd,authority,policyPin,...args], {
-        cwd: tool, windowsHide: true, encoding: 'utf8', env,
+    const time = (ms: number) => new Date(Date.now()+ms).toISOString().replace(/\.\d{3}Z$/,'Z');
+    const issuedAt = time(-60000), expiresAt = time(3600000);
+    const cases = ['private','public','fix'].map(label => fixture(label));
+    type Prior = { authority: string, evidence: string, signed: string, pin: string, filesSha256: string };
+    let prior: Prior | undefined;
+    for (const [i,{ input, load, privateKeys, history }] of cases.entries()) {
+      const prefix = 'case'+i+'/';
+      const authority = dir(prefix+'authority'), evidence = dir(prefix+'evidence');
+      const candidate = join(base,prefix,'candidate'), signed = join(base,prefix,'signed'), feed = join(base,prefix,'feed');
+      const pem = (role: string) => join(base,prefix,role+'.pem');
+      for (const [role,key] of Object.entries(privateKeys)) writeFileSync(pem(role),key.export({ type: 'pkcs8', format: 'pem' }));
+      const future = cases[i+1];
+      if (future) {
+        for (const role of ['release','revocation']) input.client.keys.push(clientKey(future.input.keys,role));
+        input.client.keys.sort((a,b) => a.keyId.localeCompare(b.keyId));
+      }
+      const reason = { revokedAt: issuedAt, reason: 'fixture' };
+      const list = buildRevocationList({ channel: TEST_CHANNEL, sequence: i+1, issuedAt, expiresAt,
+        revokedKeys: i === 2 ? [{ keyId: clientKey(cases[1]!.input.keys,'release').keyId, ...reason }] : [],
+        revokedReleases: i === 2 ? [{ forkBuild: 2, ...reason }] : [] });
+      put(join(authority,'revocations.json'),list);
+      input.revocationsSha256 = sha(bytes(list));
+      if (prior) {
+        const previous = dir(prefix+'authority/previous');
+        for (const name of ['policy.json','rights']) cpSync(join(prior.authority,name),join(previous,name),{recursive:true});
+        cpSync(prior.evidence,join(previous,'evidence'),{recursive:true});
+        cpSync(prior.signed,join(previous,'bundle'),{recursive:true});
+        for (const suffix of ['', '.sig']) copyFileSync(join(prior.signed,'revocations.json'+suffix),join(previous,'baseline.json'+suffix));
+        input.previous = { visibility: i === 1 ? 'private' : 'public', policySha256: prior.pin,
+          filesSha256: prior.filesSha256, revoked: i === 2 };
+        input.baselineSha256 = sha(readFileSync(join(previous,'baseline.json')));
+      } else {
+        Object.assign(input,{ previous: null, baselineSha256: null });
+      }
+      const appVersion = '0.1.0-beta.' + (80+i);
+      const src = buildSyntheticCleanManagedRoot(join(base,prefix,'build'),appVersion,i ? 1100000 : 0);
+      const options = { channel: TEST_CHANNEL, appVersion, forkBuild: i+1, gitRevision: input.revision,
+        publishedAt: TEST_NOW_ISO, minRevocationSequence: 1 };
+      const path = join(src.appDir,'fork-release.json');
+      put(path,buildForkReleaseIdentity(options));
+      markBootstrap(path);
+      for (const root of input.roots) {
+        // Only a test model of the external laboratory's results. Never execute these images.
+        const exe = syntheticPeX64({ subsystem: root.path === 'AliasModePortable.exe' ? 2 : 3,
+          extraPayload: root.path === 'AliasModeUpdate.exe' ? bytes(input.client) : bytes([root.path,i]) });
+        exe.writeUInt32LE(0x1000,0x80+24+16);
+        exe.writeUInt32LE(0x60000020,0x80+24+240+36);
+        put(join(src.root,root.path),exe);
+        root.sha256 = sha(exe);
+      }
+      for (const name of ['firefox-data/LICENSE','web/fonts/Inter-LICENSE.txt']) {
+        mkdirSync(join(src.root,name,'..'),{ recursive: true });
+        writeFileSync(join(src.root,name),'synthetic notice');
+      }
+      const next = packManagedRelease({ sourceManagedRoot: src.root, outputDir: candidate, ...options,
+        compression: i ? 'deflate-1m-v1' : 'raw', expectedFirefoxSha256: src.firefoxSha, host });
+      const install = join(candidate,'install');
+      renameSync(src.root,install);
+      input.manifestSha256 = next.manifestSha256;
+      const paths: string[] = [];
+      function walk(prefix: string) {
+        for (const d of readdirSync(join(install,prefix), { withFileTypes: true })) {
+          if (d.isDirectory()) walk(prefix + d.name + '/');
+          else paths.push(prefix+d.name);
+        }
+      }
+      walk('');
+      const files = paths.sort().map(path => {
+        const data = readFileSync(join(install,path));
+        return { path, size: data.length, sha256: sha(data), component: 'synthetic-only', version: '1',
+          source: 'test-fixture', license: 'test-only', redistribution: 'confirmed', rightsSha256: sha('synthetic fixture only') };
       });
-      if (r.status !== (ok ? 0 : 1)) throw new Error(cmd+' exit '+r.status+' '+r.stderr+' '+r.stdout);
-      if (ok) return r.stdout.trim() === 'OK' ? null : JSON.parse(r.stdout);
-      expect(r.stderr).toContain('Выпуск заблокирован');
-    }
-    cli(true,'sign-revocations',pem('revocation'));
-    files[0]!.license = 'unknown';
-    policyPin = pin().pin;
-    cli(false,'inspect',candidate);
-    files[0]!.license = 'test-only';
-    files[0]!.redistribution = 'unknown';
-    policyPin = pin().pin;
-    cli(false,'inspect',candidate);
-    files[0]!.redistribution = 'confirmed';
-    policyPin = pin().pin;
-    cli(false,'inspect',candidate);
-    writeFileSync(join(dir('authority/rights'),files[0]!.rightsSha256),'synthetic fixture only');
-    const target = cli(true,'inspect',candidate);
-    const sign = (ok: boolean) => cli(ok,'sign',candidate,evidence,pem('release'),signed);
-    sign(false);
-    expect(existsSync(signed)).toBe(false);
-    function attest(role: string, subject: any, result: any) {
-      const path = join(evidence,role+'.json');
-      put(path,{ schema: 1, role, subject, result });
-      if (existsSync(path+'.sig')) unlinkSync(path+'.sig');
-      cli(true,'attest',role,path,pem(role));
-    }
-    const o = p.origin;
-    attest('provenance',target,{ ...o, parents: [o.baseSha,o.upstreamSha], base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
-    attest('build',target,p.build.map(success));
-    attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
-    attest('owner',target,{ authorized: true });
-    cli(false,'sign',candidate,evidence,pem('review'),signed);
-    expect(existsSync(signed)).toBe(false);
-    sign(true);
-    const prepare = (ok: boolean) => cli(ok,'prepare-feed',signed,evidence,feed);
-    prepare(false);
-    const frozen = cli(true,'inspect-signed',signed,evidence);
-    expect(frozen.filesSha256).not.toEqual(target.filesSha256);
-    attest('matrix',frozen,p.matrix.slice(1).map(success));
-    prepare(false);
-    attest('matrix',frozen,p.matrix.map(success));
-    expect(cli(true,'verify',signed,evidence)).toEqual(frozen);
-    policyPin = sha('untrusted');
-    prepare(false);
-    policyPin = p.pin;
-    const extra = join(signed,'install','local-api-key.json');
-    writeFileSync(extra,'synthetic-only');
-    prepare(false);
-    unlinkSync(extra);
-    const copy = join(base,'first install');
-    cpSync(join(signed,'install'),copy,{ recursive: true });
-    cli(true,'verify-install',signed,evidence,copy);
-    writeFileSync(join(copy,'AliasModeUpdate.exe'),'tampered');
-    cli(false,'verify-install',signed,evidence,copy);
-    if (process.platform === 'win32') {
-      const ads = join(signed,'install','AliasModePortable.exe') + ':extra';
-      writeFileSync(ads,'synthetic-only');
+      const inventory = { schema: 1, revision: input.revision, manifestSha256: next.manifestSha256, set: src.activeKey, files };
+      function pin() {
+        put(join(authority,'installation.json'),inventory);
+        input.inventorySha256 = sha(bytes(inventory));
+        put(join(authority,'policy.json'),input);
+        return load();
+      }
+      const p = pin();
+      history(evidence);
+      const logs = dir(prefix+'evidence/logs');
+      for (const name of [...p.build,...p.matrix,...runtimeChecks]) writeFileSync(join(logs,sha(name)),name);
+      let policyPin = p.pin;
+      function cli(ok: boolean, cmd: string, ...args: string[]) {
+        const r = spawnSync('node',[join(tool,'trusted-release.mjs'),cmd,authority,policyPin,...args], {
+          cwd: tool, windowsHide: true, encoding: 'utf8', env,
+        });
+        if (r.status !== (ok ? 0 : 1)) throw new Error(i+' '+cmd+' exit '+r.status+' '+r.stderr+' '+r.stdout);
+        if (ok) return r.stdout.trim() === 'OK' ? null : JSON.parse(r.stdout);
+        expect(r.stderr).toContain('Выпуск заблокирован');
+      }
+      const rev = pem('revocation');
+      if (!i && process.platform === 'win32') {
+        writeFileSync(rev+':extra','test');
+        cli(false,'sign-revocations',rev);
+        unlinkSync(rev+':extra');
+      }
+      cli(true,'sign-revocations',rev);
+      if (!i) {
+        files[0]!.license = 'unknown';
+        policyPin = pin().pin;
+        cli(false,'inspect',candidate);
+        files[0]!.license = 'test-only';
+        files[0]!.redistribution = 'unknown';
+        policyPin = pin().pin;
+        cli(false,'inspect',candidate);
+        files[0]!.redistribution = 'confirmed';
+        policyPin = pin().pin;
+        cli(false,'inspect',candidate);
+      }
+      writeFileSync(join(dir(prefix+'authority/rights'),files[0]!.rightsSha256),'synthetic fixture only');
+      const target = cli(true,'inspect',candidate);
+      const sign = (ok: boolean) => cli(ok,'sign',candidate,evidence,pem('release'),signed);
+      function attest(role: string, subject: unknown, result: unknown, ok = true, source = role === 'matrix' ? signed : candidate) {
+        const path = join(evidence,role+'.json');
+        put(path,{ schema: 1, role, subject, result });
+        if (existsSync(path+'.sig')) unlinkSync(path+'.sig');
+        cli(ok,'attest',role,source,evidence,pem(role));
+        expect(existsSync(path+'.sig')).toBe(ok);
+      }
+      const o = p.origin;
+      attest('provenance',target,{ ...o, base: 'main', head: p.revision, mergeable: true, workflowChanges: false });
+      if (!i) {
+        attest('build',{...target,filesSha256: sha('lie')},p.build.map(success),false);
+        const log = join(logs,sha(p.build[0]));
+        writeFileSync(log,'wrong');
+        attest('build',target,p.build.map(success),false);
+        writeFileSync(log,p.build[0]);
+        attest('owner',target,{authorized:false},false);
+        attest('runtime',target,{ ...runtimeResult(p),clientSha256:sha('keyless') },false);
+      }
+      attest('build',target,p.build.map(success));
+      attest('review',target,{ pr: o.pr, reviewer: o.reviewer, approved: true, decisions: p.decisions });
+      attest('owner',target,{ authorized: true });
+      sign(false);
+      expect(existsSync(signed)).toBe(false);
+      attest('runtime',target,runtimeResult(p));
+      if (!i) cli(false,'sign',candidate,evidence,pem('review'),signed);
+      sign(true);
+      const prepare = (ok: boolean) => cli(ok,'prepare-feed',signed,evidence,feed);
       prepare(false);
-      unlinkSync(ads);
+      const frozen = cli(true,'inspect-signed',signed,evidence);
+      expect(frozen.filesSha256).not.toEqual(target.filesSha256);
+      const copy = join(base,prefix,'first install');
+      cpSync(join(signed,'install'),copy,{ recursive: true });
+      cli(true,'verify-install',signed,evidence,copy);
+      cli(false,'verify-install',signed,evidence,join(signed,'install'));
+      writeFileSync(join(copy,'AliasModeUpdate.exe'),'tampered');
+      cli(false,'verify-install',signed,evidence,copy);
+      if (!i) {
+        expect(frozen.previousSha256).toBeNull();
+        attest('matrix',frozen,p.matrix.map(success),false);
+        prepare(false);
+      } else {
+        attest('matrix',frozen,p.matrix.map(success),false,candidate);
+        attest('matrix',frozen,p.matrix.slice(1).map(success),false);
+        prepare(false);
+        attest('matrix',frozen,p.matrix.map(success));
+        expect(cli(true,'verify',signed,evidence)).toEqual(frozen);
+        if (i === 2) {
+          policyPin = sha('untrusted');
+          prepare(false);
+          policyPin = p.pin;
+          const extra = join(signed,'install','local-api-key.json');
+          writeFileSync(extra,'synthetic-only');
+          prepare(false);
+          unlinkSync(extra);
+          if (process.platform === 'win32') {
+            for (const file of [join(signed,'install','AliasModePortable.exe'),join(authority,'policy.json'),join(evidence,'matrix.json')]) {
+              writeFileSync(file+':extra','synthetic-only');
+              prepare(false);
+              unlinkSync(file+':extra');
+            }
+          }
+          for (const path of ['manifest.json.sig','installation.json','installation.json.sig','revocations.json.sig','policy.json.sig',
+            next.manifest.package.fileName,'install/AliasModePortable.exe','install/aliasmode-cli.exe',
+            'install/aliasmode-mcp.exe','install/AliasModeUpdate.exe']) {
+            const full = join(signed,path), data = readFileSync(full);
+            const corrupt = Buffer.from(data);
+            corrupt[corrupt.length-1] = corrupt[corrupt.length-1]! ^ 1;
+            put(full,corrupt);
+            prepare(false);
+            put(full,data);
+          }
+          for (const path of ['bundle/manifest.json.sig','baseline.json.sig','evidence/runtime.json.sig']) {
+            const prevSig = join(authority,'previous',path), original = readFileSync(prevSig);
+            copyFileSync(join(signed,'manifest.json.sig'),prevSig);
+            prepare(false);
+            put(prevSig,original);
+          }
+        }
+        expect(existsSync(feed)).toBe(false);
+        prepare(true);
+        expect(readdirSync(feed).sort()).toEqual(['manifest.json','manifest.json.sig','revocations.json','revocations.json.sig',
+          next.manifest.package.fileName].sort());
+        const trust = parseAndValidateTrustConfig(JSON.stringify(cases[i-1]!.input.client));
+        const verify = () => verifyUpdatePackage({ rootPath: join(prior!.signed,'install'), host, trust, manifestPath: join(feed,'manifest.json'),
+          manifestSigPath: join(feed,'manifest.json.sig'), packagePath: join(feed,next.manifest.package.fileName),
+          revocationPath: join(feed,'revocations.json'), revocationSigPath: join(feed,'revocations.json.sig') });
+        expect(verify().manifestSha256).toBe(next.manifestSha256);
+        writeFileSync(join(feed,next.manifest.package.fileName),'tampered');
+        expect(verify).toThrow();
+      }
+      prior = { signed, authority, evidence, pin: p.pin, filesSha256: frozen.filesSha256 };
     }
-    for (const path of ['manifest.json.sig','installation.json','installation.json.sig','revocations.json.sig',
-      next.manifest.package.fileName,'install/AliasModePortable.exe','install/aliasmode-cli.exe',
-      'install/aliasmode-mcp.exe','install/AliasModeUpdate.exe']) {
-      const full = join(signed,path), data = readFileSync(full);
-      const corrupt = Buffer.from(data);
-      corrupt[corrupt.length-1] = corrupt[corrupt.length-1]! ^ 1;
-      put(full,corrupt);
-      prepare(false);
-      put(full,data);
-    }
-    const prevSig = old.manifestPath+'.sig', original = readFileSync(prevSig);
-    copyFileSync(join(signed,'manifest.json.sig'),prevSig);
-    prepare(false);
-    put(prevSig,original);
-    expect(existsSync(feed)).toBe(false);
-    prepare(true);
-    expect(readdirSync(feed).sort()).toEqual(['manifest.json','manifest.json.sig','revocations.json','revocations.json.sig',
-      next.manifest.package.fileName].sort());
-    const trust = parseAndValidateTrustConfig(JSON.stringify({ schema: 1, repository: input.repository, publisher: 'l0pac',
-      product: 'AliasModePortable', channel: TEST_CHANNEL, minRevocationSequence: 1,
-      keys: ['release','revocation'].map(role => ({ keyId: p.keys[role].id, spkiBase64: input.keys[role], roles: [role] })) }));
-    const verify = () => verifyUpdatePackage({ rootPath: old.src.root, host, trust, manifestPath: join(feed,'manifest.json'),
-      manifestSigPath: join(feed,'manifest.json.sig'), packagePath: join(feed,next.manifest.package.fileName),
-      revocationPath: join(feed,'revocations.json'), revocationSigPath: join(feed,'revocations.json.sig') });
-    expect(verify().manifestSha256).toBe(next.manifestSha256);
-    writeFileSync(join(feed,next.manifest.package.fileName),'tampered');
-    expect(verify).toThrow();
   } finally { rmSync(base,{ recursive: true, force: true }); }
-}, 120000);
+}, 300000);

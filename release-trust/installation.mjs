@@ -1,13 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { bytes, check, digest, exact, parse, plain, readFile, record, sha, small } from './authority.mjs';
+import { bytes, check, digest, exact, launchers, parse, plain, readFile, record, sha, small } from './authority.mjs';
 import { MiB } from './metadata.mjs';
 import { content } from './package.mjs';
 
-const launchers = new Map([
-  ['AliasModePortable.exe',2], ['aliasmode-cli.exe',3], ['aliasmode-mcp.exe',3], ['AliasModeUpdate.exe',3],
-]);
 const licenses = ['LICENSE','NOTICE','firefox-data/LICENSE','web/fonts/Inter-LICENSE.txt'];
 
 export function names(dir, expected) {
@@ -53,6 +50,9 @@ export function installation(dir, raw, p, m, trust, report) {
     Array.isArray(files), 'Инвентарь другого выпуска');
   for (const row of files) rights(row);
   for (const id of new Set(files.map(f => f.rightsSha256))) record(join(trust,'rights'),id);
+  for (const root of p.roots) {
+    check(files.find(f => f.path === root.path)?.sha256 === root.sha256, 'Загрузчик другого выпуска');
+  }
   const actual = inspectTree(dir,set,m,report,p.client);
   check(files.length === actual.length, 'Неверное число компонентов');
   for (const [i,row] of files.entries()) {

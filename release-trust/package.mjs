@@ -4,7 +4,7 @@ import { bytes, check, parse, readFile } from './authority.mjs';
 import { carry, finding, scan } from './cleanliness.mjs';
 import { appPath, MiB, native } from './metadata.mjs';
 
-function image(head, kind, appVersion) {
+function image(head, kind, appVersion, rootSize) {
   check(head.length >= 512 && head.readUInt16LE(0) === 0x5a4d, 'Нет MZ');
   const pe = head.readUInt32LE(60), opt = pe + 24;
   check(pe >= 64 && pe + 264 <= head.length && head.readUInt32LE(pe) === 0x4550 &&
@@ -13,6 +13,18 @@ function image(head, kind, appVersion) {
   check(size >= 144 && opt + size + 40*count <= head.length &&
     Boolean(head.readUInt16LE(pe+22) & 0x2000) === (kind === 'dll') &&
     (kind === 'dll' || head.readUInt16LE(opt+68) === kind), 'Неверный тип PE');
+  if (rootSize) {
+    const entry = head.readUInt32LE(opt+16);
+    let executable = false;
+    for (let i=0; i<count; i++) {
+      const section = opt + size + 40*i;
+      const delta = entry - head.readUInt32LE(section+12);
+      const n = head.readUInt32LE(section+16);
+      if (entry && delta >= 0 && delta < n && head.readUInt32LE(section+20) + n <= rootSize &&
+        (head.readUInt32LE(section+36) & 0x20000000)) executable = true;
+    }
+    check(executable,'Нет исполняемой точки входа');
+  }
   if (!appVersion) return;
   const rva = head.readUInt32LE(opt+128), length = head.readUInt32LE(opt+132);
   check(head.readUInt32LE(opt+108) >= 3 && rva && length, 'Нет .rsrc');
@@ -58,7 +70,7 @@ export function content(file, next, kind, appVersion, report, trust) {
       suffix = Buffer.from(probe.subarray(-markers[1].length));
     }
     tail = carry(sample);
-    if (kind && offset === 0) resource = image(chunk.subarray(0,4096), kind, appVersion);
+    if (kind && offset === 0) resource = image(chunk.subarray(0,4096), kind, appVersion, file.path.startsWith('install/') && file.size);
     if (resource) {
       const { start, data } = resource;
       const from = Math.max(start, offset), to = Math.min(start + data.length, offset + size);

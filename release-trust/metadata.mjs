@@ -107,13 +107,14 @@ export function manifest(raw, channel) {
 }
 
 const selectors = ['forkBuild','appVersion','manifestSha256','packageSha256'];
-export function revocations(raw, p) {
+export function revocations(raw, p, historical = false) {
   const r = parse(raw);
   exact(r, 'schema kind repository publisher product channel sequence issuedAt expiresAt revokedKeys revokedReleases');
   const start = timestamp(r.issuedAt), end = timestamp(r.expiresAt), now = Date.now();
   check(sha(raw) === p.revocationsSha256 && r.schema === 1 && r.kind === 'aliasmode-portable-revocation-list' &&
     Object.entries(product).every(([k,v]) => r[k] === v) && r.channel === p.channel && positive(r.sequence) &&
-    r.sequence >= p.minSequence && start <= now && now < end && end - start <= 30 * 86400000, 'Список отзывов недействителен');
+    r.sequence >= p.minSequence && start >= Date.parse(p.client?.minRevocationIssuedAt ?? '1970-01-01T00:00:00Z') &&
+    start <= now && (historical || now < end) && end > start && end - start <= 30 * 86400000, 'Список отзывов недействителен');
   for (const [entries, key] of [[r.revokedKeys, true],[r.revokedReleases, false]]) {
     check(Array.isArray(entries) && entries.length <= (key ? 1024 : 4096), 'Неверный список отзывов');
     let last = '';
@@ -136,8 +137,21 @@ export function revocations(raw, p) {
   return r;
 }
 
-export function allowed(m, list) {
+export function advance(prior,list) {
+  check(list.sequence >= prior.sequence && list.issuedAt >= prior.issuedAt &&
+    (list.sequence !== prior.sequence || bytes(list).equals(bytes(prior))), 'Регрессия или конфликт списка отзывов');
+  for (const field of ['revokedKeys','revokedReleases']) {
+    const current = new Set(list[field].map(e => JSON.stringify(e)));
+    check(prior[field].every(e => current.has(JSON.stringify(e))), 'Утрачена запись отзыва');
+  }
+}
+
+export function revoked(m,list) {
   const target = { forkBuild: m.forkBuild, appVersion: m.appVersion, manifestSha256: sha(bytes(m)), packageSha256: m.package.sha256 };
-  check(list.sequence >= m.minRevocationSequence && !list.revokedReleases.some(e =>
-    selectors.every(k => !Object.hasOwn(e,k) || e[k] === target[k])), 'Выпуск отозван или список устарел');
+  return list.revokedReleases.some(e =>
+    selectors.every(k => !Object.hasOwn(e,k) || e[k] === target[k]));
+}
+
+export function allowed(m,list) {
+  check(list.sequence >= m.minRevocationSequence && !revoked(m,list), 'Выпуск отозван или список устарел');
 }

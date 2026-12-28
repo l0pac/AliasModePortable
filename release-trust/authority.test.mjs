@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterSigning, beforeSigning, bytes, policy, subject, sha } from './authority.mjs';
+import { afterSigning, beforeSigning, bytes, policy, runtimeChecks, subject, sha } from './authority.mjs';
 import { attest, fixture, pre, put, success } from './fixtures.mjs';
 
 test('policy pin, role and reviewer separation', () => {
@@ -19,14 +19,15 @@ test('policy pin, role and reviewer separation', () => {
 test('pre and post attestations are separate, exact, authenticated and complete', t => {
   const dir = mkdtempSync(join(tmpdir(), 'trust-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { load, privateKeys } = fixture(), p = load();
+  const { load, privateKeys, history } = fixture(), p = load();
+  history(dir);
   mkdirSync(join(dir,'logs'));
-  for (const name of [...p.build,...p.matrix]) writeFileSync(join(dir,'logs',sha(name)),name);
+  for (const name of [...p.build,...p.matrix,...runtimeChecks]) writeFileSync(join(dir,'logs',sha(name)),name);
   const files = ['unsigned'], frozen = ['signed'], old = ['old'];
   pre(dir, p, privateKeys, files);
   beforeSigning(p, dir, files);
   assert.throws(() => beforeSigning(p, dir, frozen));
-  const post = () => afterSigning(p, dir, frozen, old);
+  const post = () => afterSigning(p, dir, frozen);
   assert.throws(post);
   const target = { ...subject(p, frozen), previousSha256: sha(bytes(old)) };
   const matrix = rows => attest(dir, p, privateKeys, 'matrix', target, rows);
@@ -37,8 +38,8 @@ test('pre and post attestations are separate, exact, authenticated and complete'
   writeFileSync(log,'tamper');
   assert.throws(post);
   writeFileSync(log,rows[0].name);
-  assert.throws(() => afterSigning(p, dir, files, old));
-  assert.throws(() => afterSigning(p, dir, frozen, files));
+  assert.throws(() => afterSigning(p, dir, files));
+  assert.throws(() => afterSigning({ ...p, previous: { ...p.previous, filesSha256: sha('different') } }, dir, frozen));
   matrix(rows.slice(1));
   assert.throws(post);
   for (const delta of [{ name: rows[1].name }, { xpass: 1 }, { skipped: undefined }, { errors: false },
