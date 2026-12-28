@@ -1,0 +1,94 @@
+AliasMode managed Windows x64 - third-party notices and source access
+
+Keep this directory, the root LICENSE and NOTICE, firefox-data/LICENSE and
+web/fonts/Inter-LICENSE.txt with the distribution. Individual components
+retain their own licenses. This inventory does not grant additional rights.
+
+sources.json maps verbatim upstream notices to origins and SHA-256 values.
+The .html.txt files preserve HTML as text. For an archive URL the fragment
+identifies the member (and !/ a nested member). Source header line ranges
+retain the original comment through its closing delimiter.
+components.json lists Cargo packages resolved for Windows (including build
+and development dependencies), installed build JS packages (a superset),
+staged npm packages, and the Firefox extension. Each notices entry maps an
+original filename to texts/<sha256>.txt. Empty mappings mean no matching
+package file was collected. Supplemental texts are listed below.
+Project source revision: see gitRevision in ../../fork-release.json.
+Obtain that commit of https://github.com/l0pac/AliasModePortable for the
+build scripts, patches/ (including patched playwright-core, header-generator
+and fingerprint-generator), vendored Tauri updater changes and lockfiles.
+A local commit may require a separate source copy from the distributor.
+
+Node.js 22.23.2 Windows x64
+node-22.23.2-LICENSE.txt includes Node and bundled third-party terms.
+https://nodejs.org/dist/v22.23.2/node-v22.23.2-win-x64.zip
+SHA256 1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97
+node.exe SHA256 0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4
+https://nodejs.org/dist/v22.23.2/node-v22.23.2.tar.xz
+
+Bun 1.2.21 in aliasmode-sidecar.exe and AliasModeUpdate.exe
+https://github.com/oven-sh/bun/tree/7c45ed97def1264717a1b55ab0f789f2ea58f986
+bun-LICENSE.md.txt is the original MIT declaration, library list and
+relinking notice. MIT.txt supplies the standard terms with the SPDX template
+fields unchanged. Bun's top-level file provides no MIT copyright line.
+See bun-*.txt for linked library notices at Bun's pinned build inputs.
+Bun statically links JavaScriptCore from patched WebKit. See LGPL-2.0.txt,
+webkit-JavaScriptCore-COPYING.LIB.txt, webkit-WebCore-* and webkit-WTF-*.
+See also LGPL-2.1.txt and bun-tinycc.txt. Obtain the WebKit source pinned
+by cmake/tools/SetupWebKit.cmake and TinyCC by cmake/targets/BuildTinyCC.cmake:
+https://github.com/oven-sh/WebKit/archive/9dba2893ab70f873d8bb6950ee1bccb6b20c10b9.tar.gz
+https://github.com/oven-sh/tinycc/archive/29985a3b59898861442fa3b43f663fc1af2591d7.tar.gz
+Use Bun's CONTRIBUTING.md and Windows build guide at that revision. Check
+out WebKit into vendor/WebKit, build modified JSC and relink Bun. The app
+entry points and compiler flags are in scripts/prepare-windows-bundle.ts
+and portable/update/compile.ts. Rebuild both with the modified baseline
+runtime. This package contains no verified relink kit or written offer.
+
+AliasMode Firefox 159.0-beta.43 r2
+The covered source is governed by MPL 2.0 (firefox-LICENSE.txt). Obtain
+the modified source by combining BOTH the Firefox base and the patches,
+additions, settings and build scripts from this exact engine revision:
+https://github.com/aliasmode/aliasmode-firefox/releases/tag/aliasmode-runtime-159.0-beta.43-r2
+https://github.com/aliasmode/aliasmode-firefox/archive/0357efe2a197356d49c5dafaefd429dd732e3af3.tar.gz
+https://archive.mozilla.org/pub/firefox/releases/159.0/source/firefox-159.0.source.tar.xz
+Mozilla source SHA512 from https://archive.mozilla.org/pub/firefox/releases/159.0/SHA512SUMS
+669241f3fc672d8240ddc4158b6125e5c2566bd0013a0a96a3874ee17bf0d9b3d91c842e653cb35eab0921829ce3660e9d795900b3c3a5488cd6020f85a0aac3
+From browser/ in that engine checkout follow README.md and Makefile,
+including upstream.sh and make dir to prepare the patched Firefox tree.
+See also the upstream Windows build https://github.com/aliasmode/aliasmode-firefox/actions/runs/48833566269
+Runtime ZIP SHA256 1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f
+Camoufox base revision f24d59ce091bb6a8abdb69a9a1943cba501020e9 per
+firefox/aliasmode-provenance.json. See firefox-*.txt for both embedded
+about:license pages and other notices in the two omni.ja archives.
+
+uBlock Origin 1.75.4, Copyright (C) 2014-present Raymond Hill
+GPL version 3 or later. See ../../firefox/addons/UBO/LICENSE.txt and the
+other original notices under that directory, including the filter lists,
+libraries, icons and fonts. The add-on files are distributed unpacked.
+https://github.com/gorhill/uBlock/archive/f417911934edb2d3e2700110803ed7fde6f51022.tar.gz
+Use the Firefox build under tools/ and the Makefile at that revision.
+The engine distributor changed js/background.js (autoUpdate from true
+to false) before bundling this copy. See the exact modification in
+ubo-fetch-ubo.py.txt (freeze_lists) and the original XPI URL and hash
+in ubo-ubo.json.txt. The modified file has SHA256
+a58f9f13bc8bf15ef8c42d339afa42fb05e93c36edd6ba92a547fa8d98d77bb4.
+
+Rust and JavaScript supplements
+The Rust 1.89.0 standard library notice is rust-1.89.0-COPYRIGHT-library.html.txt.
+For MPL-covered Cargo sources, obtain each exact .crate from its source
+field in components.json, including selectors (see firefox-LICENSE.txt
+for MPL 2.0). The crate checksums are in src-tauri/Cargo.lock.
+Additional repository licenses at the crates' recorded VCS revisions:
+alloc-stdlib -> rust-rust-alloc-no-stdlib, defmt-parser -> rust-defmt,
+tauri-plugin -> rust-tauri, unic-* -> rust-rust-unic, webview2-com* ->
+rust-webview2-rs. For JS packages declaring Apache-2.0 see the root LICENSE,
+for CC0 see CC0-1.0.txt. Package declarations and code headers still apply.
+
+camoufox-js 0.12.0 (MPL 2.0) package and source from npm provenance:
+https://registry.npmjs.org/camoufox-js/-/camoufox-js-0.12.0.tgz
+https://github.com/apify/camoufox-js/archive/3fe80d8448653d8dc1a2c186c7506f89e74c4ed4.tar.gz
+caniuse-lite 1.0.30001810 by Ben Briggs, based on Can I use data
+by Alexis Deveria and contributors (https://caniuse.com/), CC BY 4.0.
+https://github.com/browserslist/caniuse-lite
+https://creativecommons.org/licenses/by/4.0/
+Parts of the compact data and unpacker are bundled into the application.

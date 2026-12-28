@@ -3,3 +3,6 @@ docs/public/**/*.json text eol=lf
 .github/workflows/*.yml text eol=lf
 web/*.tsx text eol=lf
 src-tauri/Cargo.toml text eol=lf
+# Preserve upstream notices byte for byte, including their original whitespace.
+portable/notices/*.txt -text -whitespace
+portable/notices/*.json text eol=lf

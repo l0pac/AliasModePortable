@@ -1,10 +1,12 @@
 // Windows x64, isolated synthetic PE files. No executable from the fixture runs.
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_CHANNEL, TEST_GIT_SHA } from "../portable/update/test-fixtures.ts";
 import { treeHash } from "../portable/update/tree.ts";
 import { checkPackage } from "./package-managed.ts";
+import { checkNoticeInputs, writeNotices } from "./portable-notices.ts";
 
 test("reject placeholders and dirty sets, preserve the complete clean tree across ZIP extraction", () => {
   const testParent = resolve("dist");
@@ -33,7 +35,25 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
       writeFileSync(path, "{}");
     }
     const check = () => checkPackage(root, TEST_GIT_SHA);
+    expect(check).toThrow();
+    expect(() => checkNoticeInputs(appDir)).toThrow("Bun or Node");
+    const bytes = Buffer.from("Synthetic license");
+    const key = createHash("sha256").update(bytes).digest("hex");
+    writeNotices(appDir, {
+      components: ["cargo-windows", "npm-build", "npm-staged", "firefox"].map(scope => ({
+        scope, name: "fixture", version: "1", license: "fixture", source: "fixture", notices: { LICENSE: key },
+      })),
+      texts: new Map([[key, bytes]]),
+    });
     check();
+    for (const name of ["node-22.23.2-LICENSE.txt", "firefox-LICENSE.txt", "bun-LICENSE.md.txt",
+      "webkit-JavaScriptCore-COPYING.LIB.txt", "texts/" + key + ".txt"]) {
+      const file = join(appDir, "playwright/licenses", name);
+      const before = readFileSync(file);
+      writeFileSync(file, "tampered");
+      expect(check).toThrow();
+      writeFileSync(file, before);
+    }
     expect(() => checkPackage(root, "0".repeat(40))).toThrow("test-local");
     for (const path of [join(dataDir, ".hidden"), join(root, "sets", "b".repeat(32)), join(root, "data")]) {
       mkdirSync(path);

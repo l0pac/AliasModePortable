@@ -11,6 +11,7 @@ import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
 import { inventory, treeHash } from "../portable/update/tree.ts";
 import { hashFileOnDisk } from "../portable/update/verify.ts";
 import { windowsHostFs as host } from "../portable/update/windows.ts";
+import { checkNotices } from "./portable-notices.ts";
 
 function exact(dir: string, names: string[]) {
   host.plain(dir, true);
@@ -50,6 +51,7 @@ export function checkPackage(root: string, sha: string) {
   for (const entry of inventory(app)) {
     if (!entry.dir) validateRelativeAppPath(entry.path);
   }
+  checkNotices(app);
   for (const file of [
     ...REQUIRED_APP_FILES, "firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja",
     ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",

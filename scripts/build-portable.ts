@@ -9,6 +9,7 @@ import { initialize } from "../portable/managed.ts";
 import { importSchemaDescriptor, importSchemaFile } from "../portable/import-schema.ts";
 import { compileUpdater, managedBuildTrust } from "../portable/update/compile.ts";
 import { buildForkReleaseIdentity, FORK_RELEASE_FILE } from "../portable/update/contract.ts";
+import { stageNotices } from "./portable-notices.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const managed = process.argv.includes("--managed");
@@ -89,6 +90,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
       trustJson: trust.trustJson,
     });
+    stageNotices(app, process.argv.includes("--offline"));
   } else copy(join(repo, "portable", marker), join(stage, marker));
   // Keep the receipt outside the installation. Packaging can detect even a
   // single added, changed or missing runtime file before it reads the tree.
