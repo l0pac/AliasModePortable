@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALIASMODE_VERSION } from "../version.ts";
@@ -15,7 +15,7 @@ afterEach(() => {
 const stopped = async () => ({ records: [], incomplete: false });
 
 function fixture() {
-  const tmp = mkdtempSync(join(tmpdir(), "portable-import-"));
+  const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "portable-import-")));
   created.push(tmp);
   const pkg = join(tmp, "Чистая копия");
   const app = join(pkg, "app");

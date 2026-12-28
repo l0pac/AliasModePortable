@@ -1,6 +1,6 @@
 // The same manifest is embedded by Rust and Bun. Neither trusts a path from the file.
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import manifest from "./aliasmode-portable.json";
 import { slimPortableBuild } from "../paths.ts";
 
@@ -10,31 +10,55 @@ export const firefoxSha256 = "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db030
 
 // Check the original spelling, drive first. realpath alone would silently
 // admit an alias through a junction. Never case-fold distinct NTFS entries.
-export function physicalPath(path: string, directory: boolean, inspect?: (path: string) => void) {
-  const parents: string[] = [];
-  for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) parents.push(dir);
-  for (const dir of parents.reverse()) {
-    inspect?.(dir);
-    const parent = lstatSync(dir);
-    if (parent.isSymbolicLink() || !parent.isDirectory() || relative(resolve(dir), realpathSync.native(dir)) !== "") {
-      throw new Error("Redirected portable parent");
+function verifiedPath(path: string, directory: boolean, inspect: ((path: string) => void) | undefined,
+  parentError: string, targetError: string) {
+  const resolved = resolve(path);
+  const parsed = parse(resolved);
+  const parts = resolved.slice(parsed.root.length).split(sep).filter(Boolean);
+  const prefixes = parts.map((_, index) => join(parsed.root, ...parts.slice(0, index + 1)));
+  const stats = prefixes.map((prefix, index) => {
+    const last = index === prefixes.length - 1;
+    inspect?.(prefix);
+    const stat = lstatSync(prefix, { bigint: true });
+    const ok = last ? (directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n) : stat.isDirectory();
+    if (stat.isSymbolicLink() || !ok) throw new Error(last ? targetError : parentError);
+    return stat;
+  });
+  if (!prefixes.length) {
+    inspect?.(resolved);
+    const stat = lstatSync(resolved, { bigint: true });
+    if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n)) {
+      throw new Error(targetError);
+    }
+    return realpathSync.native(resolved);
+  }
+  const physical = realpathSync.native(resolved);
+  const canonical = parse(physical);
+  const canonicalParts = physical.slice(canonical.root.length).split(sep).filter(Boolean);
+  if (parsed.root.toUpperCase() !== canonical.root.toUpperCase() || parts.length !== canonicalParts.length) {
+    throw new Error(prefixes.length > 1 ? parentError : targetError);
+  }
+  let canonicalPrefix = canonical.root;
+  for (let index = 0; index < prefixes.length; index++) {
+    canonicalPrefix = join(canonicalPrefix, canonicalParts[index]!);
+    const target = lstatSync(canonicalPrefix, { bigint: true });
+    const source = stats[index]!;
+    if (source.dev !== target.dev || source.ino !== target.ino ||
+        source.isDirectory() !== target.isDirectory() || source.isFile() !== target.isFile()) {
+      throw new Error(index < prefixes.length - 1 ? parentError : targetError);
     }
   }
-  inspect?.(path);
-  const entry = lstatSync(path);
-  if (entry.isSymbolicLink() || !(directory ? entry.isDirectory() : entry.isFile() && entry.nlink === 1)
-      || relative(resolve(path), realpathSync.native(path)) !== "") {
-    throw new Error("Unsafe portable path");
-  }
-  return realpathSync.native(path);
+  return physical;
+}
+
+export function physicalPath(path: string, directory: boolean, inspect?: (path: string) => void) {
+  return verifiedPath(path, directory, inspect, "Redirected portable parent", "Unsafe portable path");
 }
 
 export function plain(path: string, directory: boolean) {
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1)
-      || relative(path, realpathSync.native(path)) !== "") {
-    throw new Error("Portable storage must not redirect to another location");
-  }
+  const error = "Portable storage must not redirect to another location";
+  if (!isAbsolute(path)) throw new Error(error);
+  verifiedPath(path, directory, undefined, error, error);
 }
 
 export function packageRoot(executable: string) {
