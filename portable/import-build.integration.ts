@@ -47,6 +47,7 @@ test("root CLI selects only the named beta.80, probes the copy and preserves bot
   new ProfileStore(join(current, "profiles.sqlite")).close();
   for (const [data, id] of [[current, "unselected"], [from, "chosen"]] as const) {
     mkdirSync(join(data, "profiles", id), { recursive: true });
+    writeFileSync(join(data, "profiles", id, "first_party_sets.db-journal"), "");
     writeFileSync(join(data, "config.json"), '{"version":1,"mode":"local"}');
     const db = new Database(join(data, "profiles.sqlite"));
     db.query("INSERT INTO profiles(id,fingerprint_seed) VALUES(?,1)").run(id);
@@ -73,6 +74,7 @@ test("root CLI selects only the named beta.80, probes the copy and preserves bot
   const data = join(pointer(), "data");
   expect(pointer()).not.toBe(clean);
   expect(checkDatabase(data, ALIASMODE_VERSION)).toEqual(["chosen"]);
+  expect(read(join(data, "profiles", "chosen", "first_party_sets.db-journal"))).toBe("");
   expect(existsSync(join(data, "local-api-key.json"))).toBe(false);
   expect(read(join(data, "import-manifest.json")).includes(secret)).toBe(false);
   expect([treeHash(from), treeHash(current)]).toEqual(before);

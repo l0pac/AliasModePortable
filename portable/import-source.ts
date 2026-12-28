@@ -80,8 +80,13 @@ function entries(data: string, probe: boolean) {
   for (const name of dirs) {
     const dir = join(data, name);
     if (name === "extensions" && !fs.exists(dir)) continue;
-    for (const item of inventory(dir, false, 70, n => n.toLowerCase() === key ||
-      /(?:\.sqlite|\.db)-(?:shm|wal|journal)$/i.test(n))) {
+    for (const item of inventory(dir, false, 70, n => n.toLowerCase() === key)) {
+      // Chromium can leave this file in TRUNCATE mode. Keep it in the
+      // inventory, sharing probes, copy and both subsequent comparisons.
+      if (/(?:\.sqlite|\.db)-(?:shm|wal|journal)$/i.test(item.path)) {
+        check(name === "profiles" && item.path.endsWith("/first_party_sets.db-journal") &&
+          !item.dir && item.size === 0, "Source has a database side file.");
+      }
       add(item.path ? name + "/" + item.path : name, item.dir, item.size);
     }
   }

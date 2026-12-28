@@ -6,6 +6,7 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION as current } from "../version.ts";
 import { checkDatabase, legacy, parseImport, withSource } from "./import-source.ts";
 import { treeHash } from "./update/tree.ts";
+import { openSource } from "./update/windows.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -101,3 +102,29 @@ test("reject path aliases, overlap and same-length source mutations", () => {
     s.verify();
   })).toThrow("changed");
 });
+
+test.each(["zero", "nonempty", "live", "ads", "hardlink", "extension", "wal", "other", "directory"])(
+  "Chromium TRUNCATE journal under a closed profile: %s", kind => {
+    const { from, stage, run, file } = fixture();
+    const sub = kind === "extension" ? "extensions/example" : "profiles/example";
+    mkdirSync(join(from, sub), { recursive: true });
+    const name = kind === "other" ? "other.db-journal" : "first_party_sets.db-journal";
+    const path = join(from, sub, name);
+    const db = join(from, sub, "first_party_sets.db");
+    writeFileSync(db, "fixture");
+    if (kind === "directory") mkdirSync(path);
+    else writeFileSync(path, kind === "nonempty" ? "x" : "");
+    if (kind === "ads") writeFileSync(path + ":hidden", "");
+    if (kind === "hardlink") linkSync(path, file + "-linked");
+    if (kind === "wal") writeFileSync(db + "-wal", "");
+    if (kind === "zero") {
+      const before = treeHash(from);
+      run();
+      expect(treeHash(from)).toBe(before);
+      expect(readFileSync(join(stage, sub, name)).length).toBe(0);
+    } else {
+      const release = kind === "live" ? openSource(db) : undefined;
+      try { expect(() => run()).toThrow(); } finally { release?.(); }
+      expect(readdirSync(stage)).toEqual([]);
+    }
+  });
