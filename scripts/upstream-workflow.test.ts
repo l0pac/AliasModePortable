@@ -8,9 +8,12 @@ const workflow = (name: string) => readFileSync(new URL(`../.github/workflows/${
 
 describe('upstream automation trust boundary', () => {
   test('local test workflow uploads a directly downloadable ZIP from the exact event commit', () => {
-    const source = workflow('portable-test-local.yml');
-    expect(source).toContain('workflow_dispatch:');
-    expect(source).toContain('push:\n    branches: [feat/portable-launcher]');
+    const source = workflow('portable-package.yml');
+    expect(source).toContain('workflow_call:');
+    expect(source).toContain('steps.upload.outputs.artifact-id');
+    expect(source).toContain('steps.package.outputs.hash');
+    expect(source).toContain('jobs.package.outputs.zip_sha256');
+    expect(source).toContain('jobs.package.outputs.artifact_id');
     expect(source).toContain('permissions:\n  contents: read');
     expect(source).toContain('ref: ${{ github.sha }}');
     expect(source).toContain('persist-credentials: false');
@@ -22,6 +25,31 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('actions/upload-artifact@v7');
     expect(source).toContain('archive: false');
     expect(source).not.toMatch(/secrets\.|: write|--update-trust-file|gh release|git push|pull_request/);
+  });
+
+  test('only the fork push signer has write permissions and it verifies the exact raw artifact', () => {
+    const manual = workflow('ci.yml').split('  portable_test_zip:\n    name:')[1]!.split('\n  ubuntu:')[0]!;
+    const push = workflow('portable-test-local.yml');
+    expect(push).toContain('push:\n    branches: [feat/portable-launcher]');
+    expect(push).not.toMatch(/workflow_call|workflow_dispatch|pull_request|secrets\./);
+    const [builder, signer] = push.split('\n  attest:\n');
+    for (const caller of [manual, builder!]) {
+      expect(caller).toContain('uses: ./.github/workflows/portable-package.yml');
+      expect(caller).not.toContain(': write');
+    }
+    expect(signer).toContain("github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && github.ref == 'refs/heads/feat/portable-launcher'");
+    expect(signer).toContain('needs: package');
+    expect(signer).toContain('runs-on: ubuntu-latest');
+    expect(signer!.match(/[\w-]+: write/g)).toEqual(['id-token: write', 'attestations: write']);
+    expect(signer!.match(/uses: \S+/g)).toEqual(['uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6']);
+    expect(signer).not.toMatch(/checkout|unzip|gh run download|git clone/);
+    for (const binding of ['needs.package.outputs.artifact_id', 'needs.package.outputs.zip_sha256',
+      'actions/artifacts/$ARTIFACT_ID', '.name == $name', '.workflow_run.head_sha == $sha',
+      'gh api "$endpoint/zip"', 'sha256sum --check --strict', 'subject-path: ${{ steps.download.outputs.name }}',
+      'gh attestation verify "$ZIP_NAME" --repo "$GITHUB_REPOSITORY"', '--source-digest "$GITHUB_SHA"',
+      '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/portable-test-local.yml"', '--signer-digest "$GITHUB_SHA"']) {
+      expect(signer).toContain(binding);
+    }
   });
 
   test('import retries use an ancestor Git object and never checkout existing import content', () => {

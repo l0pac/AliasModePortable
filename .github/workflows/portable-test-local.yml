@@ -1,114 +1,61 @@
 name: Portable test-local Windows x64
 on:
   push:
-    branches:
-      - feat/portable-launcher
-  workflow_call:
+    branches: [feat/portable-launcher]
 
 permissions:
   contents: read
 
 jobs:
   package:
-    runs-on: windows-2022
-    timeout-minutes: 90
-    env:
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: core.autocrlf
-      GIT_CONFIG_VALUE_0: "false"
-      ALIASMODE_FORK_CHANNEL: test-local
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_BUILD_JOBS: "5"
-      NODE_OPTIONS: --max-old-space-size=8192
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.2.21
-      - name: Install and verify official baseline Bun
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $setupBun = (Get-Command bun -ErrorAction Stop).Source
-          $setupVersion = (& $setupBun --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $setupVersion -cne "1.2.21") { throw "setup Bun is not 1.2.21" }
+    uses: ./.github/workflows/portable-package.yml
+    permissions:
+      contents: read
 
-          $zip = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline.zip"
-          $root = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline"
-          curl.exe -fsSL --max-time 300 "https://github.com/oven-sh/bun/releases/download/bun-v1.2.21/bun-windows-x64-baseline.zip" -o $zip
-          if ($LASTEXITCODE -ne 0) { throw "official baseline Bun download failed" }
-          $expectedSha = "23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be"
-          $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha -cne $expectedSha) { throw "official baseline Bun archive SHA-256 mismatch" }
-          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
-          $candidates = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter "bun.exe")
-          if ($candidates.Count -ne 1) { throw "official baseline Bun archive must contain exactly one bun.exe" }
-          $baselineBun = $candidates[0].FullName
-          $baselineVersion = (& $baselineBun --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $baselineVersion -cne "1.2.21") { throw "official baseline Bun version is incorrect" }
-          $baselineDirectory = Split-Path -Parent $baselineBun
-          "$baselineDirectory" | Add-Content $env:GITHUB_PATH
-          "ALIASMODE_BUN_BASELINE_PATH=$baselineBun" | Add-Content $env:GITHUB_ENV
-      - uses: dtolnay/rust-toolchain@stable
+  attest:
+    needs: package
+    if: github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && github.ref == 'refs/heads/feat/portable-launcher'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check artifact identity and download the exact raw ZIP without extracting it
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
+          EXPECTED_SHA256: ${{ needs.package.outputs.zip_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          name="AliasModePortable-x64-${GITHUB_SHA:0:12}.zip"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          gh api "$endpoint" | jq -e --arg name "$name" --arg digest "sha256:$EXPECTED_SHA256" \
+            --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg id "$ARTIFACT_ID" '
+              (.id | tostring) == $id and .name == $name and .digest == $digest and
+              .expired == false and (.workflow_run.id | tostring) == $run and
+              .workflow_run.head_sha == $sha'
+          gh api "$endpoint/zip" > "$name"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$name" | sha256sum --check --strict -
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Attest the verified ZIP
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          toolchain: "1.89.0"
-      - name: Verify event commit and prepare dependencies
-        shell: pwsh
+          subject-path: ${{ steps.download.outputs.name }}
+          create-storage-record: false
+      - name: Verify the push provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP_NAME: ${{ steps.download.outputs.name }}
+        shell: bash
         run: |
-          $bun = (Get-Command bun -ErrorAction Stop).Source
-          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
-          $bunVersion = (& $bun --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
-          $rustcIdentity = ((& rustc -Vv) -join "`n").Trim()
-          if ($LASTEXITCODE -ne 0 -or $rustcIdentity -notmatch '^rustc 1\.89\.0') { throw "rustc identity is not 1.89.0" }
-          $activeToolchain = (& rustup show active-toolchain).Trim()
-          if ($LASTEXITCODE -ne 0 -or $activeToolchain -notmatch '^1\.89(?:\.0)?-') { throw "active Rust toolchain is not 1.89.0" }
-          node scripts/verify-tracked.mjs $env:GITHUB_SHA
-          if ($LASTEXITCODE) { throw 'Unexpected checkout' }
-          & $bun install --frozen-lockfile
-          if ($LASTEXITCODE) { throw 'Dependency install failed' }
-          node scripts/verify-tracked.mjs $env:GITHUB_SHA
-          if ($LASTEXITCODE) { throw 'Install changed source' }
-          $file = 'aliasmode-159.0-beta.43-win.x86_64.zip'
-          $archive = Join-Path $env:RUNNER_TEMP $file
-          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/$file" -o $archive
-          if ($LASTEXITCODE) { throw 'Firefox download failed' }
-          "ALIASMODE_FIREFOX_ARCHIVE=$archive" | Add-Content $env:GITHUB_ENV
-      - name: Check packaging with synthetic files
-        shell: pwsh
-        run: |
-          $bun = (Get-Command bun -ErrorAction Stop).Source
-          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
-          $bunVersion = (& $bun --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
-          & $bun test ./scripts/package-managed.integration.ts
-          if ($LASTEXITCODE) { throw 'Packaging test failed' }
-      - name: Build, extract and verify the clean managed package
-        id: package
-        shell: pwsh
-        run: |
-          $bun = (Get-Command bun -ErrorAction Stop).Source
-          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
-          $bunVersion = (& $bun --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $bunVersion -cne "1.2.21") { throw "active Bun is not 1.2.21" }
-          $name = "AliasModePortable-x64-$($env:GITHUB_SHA.Substring(0,12))"
-          & $bun run portable:build --managed --debug --record-tree --output-name $name
-          if ($LASTEXITCODE) { throw 'Build failed' }
-          node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
-          if ($LASTEXITCODE) { throw 'Build changed source' }
-          & $bun scripts/package-managed.ts $name $env:GITHUB_SHA
-          if ($LASTEXITCODE) { throw 'Invalid package' }
-          $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ((Get-Content "dist/$name.zip.sha256" -Raw).Trim() -cne "$hash  $name.zip") { throw 'ZIP hash mismatch' }
-          "zip=dist/$name.zip" | Add-Content $env:GITHUB_OUTPUT
-          "Commit $env:GITHUB_SHA", "", "$name.zip SHA256 $hash" | Add-Content $env:GITHUB_STEP_SUMMARY
-      - name: Downloadable test ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.package.outputs.zip }}
-          archive: false
-          if-no-files-found: error
-          retention-days: 7
+          set -euo pipefail
+          gh attestation verify "$ZIP_NAME" --repo "$GITHUB_REPOSITORY" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/portable-test-local.yml" \
+            --signer-digest "$GITHUB_SHA"
