@@ -30,7 +30,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')"
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          head="$(jq -r '.head.sha' <<< "$pr")"
+          branch="$(jq -r '.head.ref' <<< "$pr")"
+          if [[ "$branch" == upstream-import/* ]]; then
+            echo 'Upstream import branches are test-only and cannot target main.'
+            exit 1
+          fi
           commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head")"
           parents="$(jq '.parents | length' <<< "$commit")"
           if [[ "$parents" == 2 ]]; then
