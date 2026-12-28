@@ -1,5 +1,5 @@
 import { accessSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { browserEnvText, sha256File, windowsSystemTool } from "./browser-install.ts";
 import { systemProxyFetch } from "./system-proxy.ts";
@@ -67,21 +67,48 @@ export function firefoxReleaseArchiveUrl(build: FirefoxRuntimeBuild): string {
   return `${FIREFOX_RELEASE_BASE}/${name}`;
 }
 
+function temporaryDirectoryIdentity(path: string): string {
+  const stat = lstatSync(path);
+  return `${stat.dev}:${stat.ino}`;
+}
+
+function removeOwnedTemporaryDirectory(path: string, parent: string, prefix: string, portable: boolean, identity: string): void {
+  if (portable) {
+    try {
+      const target = resolve(path);
+      const owner = resolve(parent);
+      if (dirname(target) !== owner || !basename(target).startsWith(prefix)) return;
+      physicalPath(owner, true);
+      physicalPath(target, true);
+      if (temporaryDirectoryIdentity(target) !== identity) return;
+    } catch (error) {
+      // The path may now resolve outside portable data. Leaving a temp folder
+      // is safer than recursively deleting through a changed reparse point.
+      return;
+    }
+  }
+  try { rmSync(path, { recursive: true, force: true }); }
+  catch (error) { if (!portable) throw error; }
+}
+
 async function downloadFirefoxArchive(
   build: FirefoxRuntimeBuild,
   cwd: string,
   fetcher: (input: string) => Promise<Response>,
+  portable = false,
 ): Promise<{ archive: string; cleanup: () => void }> {
-  const directory = mkdtempSync(join(cwd, ".aliasmode-firefox-download-"));
+  const prefix = ".aliasmode-firefox-download-";
+  const directory = mkdtempSync(join(cwd, prefix));
+  const identity = temporaryDirectoryIdentity(directory);
   const archive = join(directory, firefoxReleaseArchiveUrl(build).split("/").at(-1)!);
   try {
     const response = await fetcher(firefoxReleaseArchiveUrl(build));
     if (!response.ok) throw new Error("approved AliasMode Firefox release download failed");
     // Bun 1.2.21 can leave Bun.write(Response) pending for streamed redirects.
     await pipeline(response.body as unknown as import("node:stream/web").ReadableStream, createWriteStream(archive));
-    return { archive, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+    return { archive, cleanup: () => removeOwnedTemporaryDirectory(directory, cwd, prefix, portable, identity) };
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
+    removeOwnedTemporaryDirectory(directory, cwd, prefix, portable, identity);
     throw error;
   }
 }
@@ -143,7 +170,7 @@ export async function installFirefox(
   }
   const downloaded = options.archive
     ? undefined
-    : await downloadFirefoxArchive(build, cwd, dependencies.fetch ?? systemProxyFetch);
+    : await downloadFirefoxArchive(build, cwd, dependencies.fetch ?? systemProxyFetch, portable);
   const archive = options.archive ? resolve(options.archive) : downloaded!.archive;
   try {
     if (await sha256File(archive) !== build.archiveSha256) {
@@ -152,7 +179,9 @@ export async function installFirefox(
     if (!entryExists(cache)) mkdirSync(cache);
     checkDirectory(cache);
     // A new directory leaves any previously installed, running browser untouched.
-    const root = mkdtempSync(join(cache, `firefox-${platform}-${build.arch}-`));
+    const runtimePrefix = `firefox-${platform}-${build.arch}-`;
+    const root = mkdtempSync(join(cache, runtimePrefix));
+    const rootIdentity = temporaryDirectoryIdentity(root);
     try {
       checkDirectory(root);
       await (dependencies.extract ?? extractFirefoxArchive)(archive, root, platform);
@@ -189,7 +218,7 @@ export async function installFirefox(
       }
       return { path, sha256 };
     } catch (error) {
-      rmSync(root, { recursive: true, force: true });
+      removeOwnedTemporaryDirectory(root, cache, runtimePrefix, portable, rootIdentity);
       throw error;
     }
   } finally {

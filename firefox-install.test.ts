@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { browserEnvText } from "./browser-install.ts";
 import { firefoxBuildForHost, firefoxReleaseArchiveUrl, installFirefox, installPortableFirefox, type FirefoxRuntimeBuild } from "./firefox-install.ts";
 
@@ -245,6 +245,32 @@ test("slim Firefox rejects redirected cache, installed root, hardlink, and dangl
       expect(readFileSync(join(external, f.build.executablePath), "utf8")).toBe("approved executable");
     }
   }
+});
+
+test("slim Firefox leaves unpacked data behind a swapped junction and preserves the extract error", async () => {
+  const f = fixture("win32", false);
+  const runtimeRoot = join(f.cwd, "data", "runtimes");
+  const cache = join(runtimeRoot, "browser");
+  const movedCache = join(runtimeRoot, "browser-owned-before-swap");
+  const external = join(f.cwd, "synthetic-outside");
+  const firstError = "synthetic extract failure after cache redirect";
+  let redirectedTemp = "";
+  mkdirSync(cache, { recursive: true });
+  await expect(installPortableFirefox(runtimeRoot, {
+    builds: [f.build],
+    fetch: async () => new Response(readFileSync(f.archive)),
+    extract: async (_archive, destination) => {
+      mkdirSync(external);
+      renameSync(cache, movedCache);
+      redirectedTemp = join(external, basename(destination));
+      mkdirSync(redirectedTemp);
+      writeFileSync(join(redirectedTemp, "sentinel"), "keep synthetic external data");
+      symlinkSync(external, cache, process.platform === "win32" ? "junction" : "dir");
+      throw new Error(firstError);
+    },
+  })).rejects.toThrow(firstError);
+  expect(readFileSync(join(redirectedTemp, "sentinel"), "utf8")).toBe("keep synthetic external data");
+  expect(readdirSync(runtimeRoot).some((entry) => entry.startsWith(".aliasmode-firefox-download-"))).toBe(false);
 });
 
 test("Firefox setup removes only its failed extraction and preserves prior configuration", async () => {
