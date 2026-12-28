@@ -1,3 +1,21 @@
+<div align="center">
+
+## AliasMode Portable для Windows x64
+
+**Тестовая сборка beta.81**
+
+[![Скачать тестовый ZIP beta.81](https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D1%82%D0%B5%D1%81%D1%82%D0%BE%D0%B2%D1%8B%D0%B9%20ZIP%20beta.81-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/l0pac/AliasModePortable/actions/runs/52304311735/artifacts/18054905920)
+
+[Прямая ссылка на ZIP](https://github.com/l0pac/AliasModePortable/actions/runs/52304311735/artifacts/18054905920) · [Успешные сборки `feat/portable-launcher`](https://github.com/l0pac/AliasModePortable/actions?query=branch%3Afeat%2Fportable-launcher+status%3Asuccess) · [Releases](https://github.com/l0pac/AliasModePortable/releases)
+
+</div>
+
+- **Скачивание:** нужен вход в GitHub. Доступ к артефакту открыт до **4 января 2027 UTC**. Если ссылка не открывается, используйте [список успешных сборок ветки `feat/portable-launcher`](https://github.com/l0pac/AliasModePortable/actions?query=branch%3Afeat%2Fportable-launcher+status%3Asuccess).
+- **Запуск:** распакуйте ZIP в пустую папку на диске NTFS и запустите `AliasModePortable.exe`. Нужен [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/).
+- **Обновления:** сборка тестовая, без автообновлений. Публичный релиз не заявлен. Будущие выпуски: [Releases](https://github.com/l0pac/AliasModePortable/releases).
+
+---
+
 # AliasMode
 
 AliasMode is a free, open-source [antidetect browser](https://aliasmode.com/) and local-first profile manager, with its own open-source engine, [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox), and optional cloud synchronization for teams.
