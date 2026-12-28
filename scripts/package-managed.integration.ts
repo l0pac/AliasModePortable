@@ -1,14 +1,15 @@
 // Windows x64, isolated synthetic PE files. No executable from the fixture runs.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_CHANNEL, TEST_GIT_SHA } from "../portable/update/test-fixtures.ts";
 import { treeHash } from "../portable/update/tree.ts";
 import { checkPackage } from "./package-managed.ts";
 
 test("reject placeholders and dirty sets, preserve the complete clean tree across ZIP extraction", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "zip-test-"));
+  const testParent = resolve("dist");
+  mkdirSync(testParent, { recursive: true });
+  const cwd = realpathSync.native(mkdtempSync(join(testParent, "pm-")));
   try {
     const dist = join(cwd, "dist");
     mkdirSync(dist);
