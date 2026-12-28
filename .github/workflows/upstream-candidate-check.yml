@@ -32,15 +32,17 @@ jobs:
           set -euo pipefail
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
           head="$(jq -r '.head.sha' <<< "$pr")"
+          head_repo="$(jq -r '.head.repo.full_name // empty' <<< "$pr")"
           branch="$(jq -r '.head.ref' <<< "$pr")"
+          test -n "$head_repo"
           if [[ "$branch" == upstream-import/* ]]; then
             echo 'Upstream import branches are test-only and cannot target main.'
             exit 1
           fi
-          commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head")"
+          commit="$(gh api "repos/$head_repo/git/commits/$head")"
           parents="$(jq '.parents | length' <<< "$commit")"
           if [[ "$parents" == 2 ]]; then
-            metadata="$(gh api "repos/$GITHUB_REPOSITORY/contents/UPSTREAM_IMPORT.json?ref=$head" 2>/dev/null || true)"
+            metadata="$(gh api "repos/$head_repo/contents/UPSTREAM_IMPORT.json?ref=$head" 2>/dev/null || true)"
             if [[ -n "$metadata" ]]; then
               payload="$(jq -r '.content' <<< "$metadata" | base64 -d)"
               if jq -e --arg p1 "$(jq -r '.parents[0].sha' <<< "$commit")" --arg p2 "$(jq -r '.parents[1].sha' <<< "$commit")" \

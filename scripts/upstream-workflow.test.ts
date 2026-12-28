@@ -26,6 +26,7 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('ref: ${{ inputs.head_sha }}');
     expect(source).toContain('runs-on: windows-2022');
     expect(source).toContain('contents/UPSTREAM_IMPORT.json?ref=$head');
+    expect(source).toContain('repos/$head_repo/git/commits/$head');
     expect(source).toContain('[[ "$branch" == upstream-import/* ]]');
     expect(source).toContain(".schema == 1 and .baseSha == $p1 and .upstreamSha == $p2");
     expect(source).toContain('branches:');
