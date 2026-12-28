@@ -113,8 +113,8 @@ export function policy(raw, pin) {
     ![o.upstreamSha,o.baseSha].includes(p.revision) && Array.isArray(o.patchHashes) && o.patchHashes.every(digest) &&
     [o.author, o.reviewer].every(x => typeof x === 'string' && /^[a-z0-9-]{1,39}$/.test(x)) &&
     o.author !== o.reviewer, 'Нет проверяемого происхождения или независимого ревью');
-  exact(p.previous, 'visibility manifestSha256');
-  check(['private', 'public'].includes(p.previous.visibility) && digest(p.previous.manifestSha256) &&
+  if (p.previous !== null) exact(p.previous, 'visibility manifestSha256');
+  check(p.previous === null || ['private', 'public'].includes(p.previous.visibility) && digest(p.previous.manifestSha256) &&
     p.previous.manifestSha256 !== p.manifestSha256, 'Неверный предшественник');
   exact(p.keys, roles);
   const keys = {};
@@ -127,7 +127,7 @@ export function policy(raw, pin) {
     keys[role] = { publicKey, id: sha(der) };
   }
   check(new Set(Object.values(keys).map(k => k.id)).size === roles.split(' ').length, 'Роли должны иметь разные ключи');
-  const previous = p.previous.visibility === 'private' ? 'private-signed-predecessor' : 'previous-public-version';
+  const previous = p.previous?.visibility === 'private' ? 'private-signed-predecessor' : 'previous-public-version';
   return { ...p, pin, keys, build: required(buildChecks, p.extraBuild), matrix: required([...matrixChecks, previous], p.extraMatrix) };
 }
 
