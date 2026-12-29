@@ -1,5 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+// Portable fork: compiled paths are pinned by sidecar-entry, independent of cwd.
+declare const ALIASMODE_PORTABLE_BUILD: boolean;
+declare const ALIASMODE_MANAGED_BUILD: boolean;
+declare const ALIASMODE_PORTABLE_SLIM: boolean;
+export const portableBuild = typeof ALIASMODE_PORTABLE_BUILD !== "undefined" && ALIASMODE_PORTABLE_BUILD;
+export const managedBuild = portableBuild && typeof ALIASMODE_MANAGED_BUILD !== "undefined" && ALIASMODE_MANAGED_BUILD;
+export const slimPortableBuild = managedBuild && typeof ALIASMODE_PORTABLE_SLIM !== "undefined" && ALIASMODE_PORTABLE_SLIM;
+export const defaultAutomationPort = portableBuild ? 50401 : 50400;
 
 export interface StatePaths {
   root: string;
@@ -11,10 +19,12 @@ export interface StatePaths {
   inbox: string;
   reports: string;
   browser: string;
+  runtimes: string;
   config: string;
   operatorId: string;
   pendingSync: string;
   pendingSyncKey: string;
+  localApiKey: string;
   migration: string;
 }
 
@@ -33,18 +43,45 @@ export function resolvePortableStateRoot(
     : undefined;
 }
 
+function nonblank(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function resolveStateRoot(
   args: readonly string[],
   env: Record<string, string | undefined> = process.env,
   cwd = process.cwd(),
 ): string {
+  if (portableBuild) {
+    if (!env.ALIASMODE_STATE_ROOT) throw new Error("Missing portable storage root");
+    return env.ALIASMODE_STATE_ROOT;
+  }
   return resolve(
     cwd,
-    flag(args, "state-root") ?? resolvePortableStateRoot(args, env, cwd) ?? env.ALIASMODE_STATE_ROOT ?? ".",
+    flag(args, "state-root") ?? resolvePortableStateRoot(args, env, cwd)
+      ?? nonblank(env.ALIASMODE_DATA_DIR) ?? nonblank(env.ALIASMODE_STATE_ROOT) ?? ".",
   );
 }
 
-export function statePaths(root: string): StatePaths {
+export function resolveDefaultStateRoot(
+  args: readonly string[],
+  env: Record<string, string | undefined> = process.env,
+  cwd = process.cwd(),
+): string {
+  if (portableBuild) return resolveStateRoot(args, env, cwd);
+  return resolve(
+    cwd,
+    flag(args, "default-state-root")
+      ?? resolvePortableStateRoot(args, env, cwd)
+      ?? nonblank(env.ALIASMODE_DEFAULT_DATA_DIR)
+      ?? flag(args, "state-root")
+      ?? nonblank(env.ALIASMODE_STATE_ROOT)
+      ?? ".",
+  );
+}
+
+export function statePaths(root: string, runtimesRoot?: string): StatePaths {
   const absolute = resolve(root);
   return {
     root: absolute,
@@ -56,10 +93,12 @@ export function statePaths(root: string): StatePaths {
     inbox: resolve(absolute, "inbox"),
     reports: resolve(absolute, "reports"),
     browser: resolve(absolute, "browser"),
+    runtimes: nonblank(runtimesRoot) ? resolve(runtimesRoot!) : resolve(absolute, "runtimes"),
     config: resolve(absolute, "config.json"),
     operatorId: resolve(absolute, ".operator-id"),
     pendingSync: resolve(absolute, "pending-sync.sqlite"),
     pendingSyncKey: resolve(absolute, "pending-sync.key"),
+    localApiKey: resolve(absolute, "local-api-key.json"),
     migration: resolve(absolute, "migration.json"),
   };
 }

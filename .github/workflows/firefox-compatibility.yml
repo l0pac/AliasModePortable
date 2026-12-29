@@ -28,6 +28,7 @@ on:
       - store.ts
       - types.ts
       - firefox-worker.mjs
+      - synchronizer-worker.mjs
       - playwright-runtime.ts
       - playwright-worker.mjs
       - agent/playwright-proxy.mjs
@@ -60,6 +61,7 @@ on:
       - store.ts
       - types.ts
       - firefox-worker.mjs
+      - synchronizer-worker.mjs
       - playwright-runtime.ts
       - playwright-worker.mjs
       - agent/playwright-proxy.mjs
@@ -71,15 +73,15 @@ permissions:
   actions: read
   contents: read
 
-# The aliasmode/aliasmode-firefox build.yml run under test (release aliasmode-runtime-159.0-beta.43-r2).
+# The aliasmode/aliasmode-firefox build.yml run under test (release aliasmode-runtime-159.0-beta.43-r3).
 # The macOS and Linux jobs install the archive of the release that the app pins; its archives are
 # that run's archives, without fonts of other operating systems (the app downloads font packs).
 env:
-  ALIASMODE_FIREFOX_RELEASE: aliasmode-runtime-159.0-beta.43-r2
-  ALIASMODE_FIREFOX_BUILD_RUN_ID: "48833566269"
+  ALIASMODE_FIREFOX_RELEASE: aliasmode-runtime-159.0-beta.43-r3
+  ALIASMODE_FIREFOX_BUILD_RUN_ID: "51467585674"
   ALIASMODE_FIREFOX_BUILD_EVENT: workflow_dispatch
-  ALIASMODE_FIREFOX_BUILD_BRANCH: engine/159-next
-  ALIASMODE_FIREFOX_BUILD_SHA: 0357efe2a197356d49c5dafaefd429dd732e3af3
+  ALIASMODE_FIREFOX_BUILD_BRANCH: integration/159-r3
+  ALIASMODE_FIREFOX_BUILD_SHA: faf11e0a18d2f505de9d6e4fe463fea20e0b6c5c
 
 jobs:
   windows:
@@ -262,22 +264,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x64
-            runner: ubuntu-24.04
-            platform: linux
-            architecture: x86_64
-            archive: aliasmode-159.0-beta.43-lin.x86_64.zip
-          - name: macOS arm64
-            runner: macos-15
-            platform: darwin
-            architecture: arm64
-            archive: aliasmode-159.0-beta.43-mac.arm64.zip
-          - name: macOS x64
-            runner: macos-15-intel
-            platform: darwin
-            architecture: x86_64
-            archive: aliasmode-159.0-beta.43-mac.x86_64.zip
+        # Select before GitHub allocates runners. No macOS queue on push or PR.
+        include: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' &&
+            '[{"name":"Linux x64","runner":"ubuntu-24.04","platform":"linux","architecture":"x86_64","archive":"aliasmode-159.0-beta.43-lin.x86_64.zip"},
+              {"name":"macOS arm64","runner":"macos-15","platform":"darwin","architecture":"arm64","archive":"aliasmode-159.0-beta.43-mac.arm64.zip"},
+              {"name":"macOS x64","runner":"macos-15-intel","platform":"darwin","architecture":"x86_64","archive":"aliasmode-159.0-beta.43-mac.x86_64.zip"}]' ||
+            '[{"name":"Linux x64","runner":"ubuntu-24.04","platform":"linux","architecture":"x86_64","archive":"aliasmode-159.0-beta.43-lin.x86_64.zip"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

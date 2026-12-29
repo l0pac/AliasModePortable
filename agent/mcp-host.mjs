@@ -179,6 +179,7 @@ const ALIAS_TOOLS = [
             blockMedia: { type: "boolean", description: "Block images to save proxy traffic (Firefox profiles also stop video autoplay). Takes effect at next open." },
             extensions: { type: "array", items: { type: "string" } },
             tags: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
+            notes: { type: "string", description: "The user's note on the profile, or an empty string to remove it" },
           },
           additionalProperties: false,
         },
@@ -433,7 +434,14 @@ export async function createAliasModeMcp(options = {}) {
     });
   discover().catch((error) => console.error(`AliasMode MCP could not reach AliasMode: ${safeError(error)}`));
   const runtime = {
-    call: async (method, params) => (await discover()).client.call(method, params),
+    call: async (method, params) => {
+      let found = await discover();
+      if (found.client.closed) {
+        discovering = undefined;
+        found = await discover();
+      }
+      return found.client.call(method, params);
+    },
     close: async () => { await discovering?.then((found) => found.client.close(), () => {}); },
   };
   const server = new Server(
@@ -661,7 +669,7 @@ export async function createAliasModeMcp(options = {}) {
 export function sanitizeEnvironment(env = process.env) {
   const allowed = new Set([
     "APPDATA", "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH",
-    "ALIASMODE_APP_VERSION", "ALIASMODE_DESKTOP_EXE", "ALIASMODE_MCP_DIAGNOSTICS",
+    "ALIASMODE_APP_VERSION", "ALIASMODE_MCP_DIAGNOSTICS",
     "ALIASMODE_RUNTIME_DESCRIPTOR",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
     // Linux: the app that the host may start needs the desktop session, and the data folder.
@@ -674,13 +682,16 @@ export function sanitizeEnvironment(env = process.env) {
 
 async function main() {
   sanitizeEnvironment();
-  const desktopExecutable = join(
+  // Only portable packaging supplies this module binding. Start a fresh
+  // desktop session without propagating the MCP launch context.
+  const desktopExecutable = typeof ALIASMODE_PACKAGED_DESKTOP !== "undefined" ? ALIASMODE_PACKAGED_DESKTOP : join(
     dirname(fileURLToPath(import.meta.url)),
     "..",
     "..",
     // macOS: Contents/Resources -> Contents/MacOS; Linux: lib/<app> -> bin.
     ...(process.platform === "darwin" ? ["..", "MacOS", "aliasmode"]
-      : process.platform === "linux" ? ["..", "..", "bin", "aliasmode"] : ["AliasMode.exe"]),
+      : process.platform === "linux" ? ["..", "..", "bin", "aliasmode"]
+      : ["AliasMode.exe"]),
   );
   const host = await createAliasModeMcp({ runtime: { desktopExecutable } });
   let shuttingDown = false;

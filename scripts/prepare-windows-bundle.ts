@@ -147,13 +147,16 @@ export const SIDECAR_BUILD_FLAGS = [
   "--external=electron",
 ];
 
-export async function compileSidecar(cwd: string, output: string, target = WINDOWS_SIDECAR_TARGET): Promise<void> {
+// Portable fork: lock storage selection into the compiled executable.
+export async function compileSidecar(cwd: string, output: string, target = WINDOWS_SIDECAR_TARGET, portable: boolean | "managed" = false): Promise<void> {
   const child = Bun.spawn([
     process.execPath,
     "build",
     "--compile",
     `--target=${target}`,
     ...SIDECAR_BUILD_FLAGS,
+    ...(portable ? ["--define=ALIASMODE_PORTABLE_BUILD=true"] : []),
+    ...(portable === "managed" ? ["--define=ALIASMODE_MANAGED_BUILD=true"] : []),
     // One program for the sidecar and the MCP helper; Cargo builds the aliasmode-mcp launcher.
     "sidecar-entry.ts",
     "--outfile",
@@ -179,6 +182,7 @@ function copyRuntimePackage(
   destinationRoot: string,
   name: string,
   copied = new Set<string>(),
+  slim = false,
 ): void {
   if (copied.has(name)) return;
   const source = packageDirectory(cwd, name);
@@ -196,21 +200,25 @@ function copyRuntimePackage(
   }
   const destination = packageDirectory(destinationRoot, name);
   mkdirSync(dirname(destination), { recursive: true });
-  cpSync(source, destination, { recursive: true });
+  // Bun installs nested .bin launch shims alongside the libraries. The
+  // Slim worker invokes Node by its pinned path, never via package scripts.
+  if (slim) cpSync(source, destination, { recursive: true, filter: path => basename(path) !== ".bin" });
+  else cpSync(source, destination, { recursive: true });
   copied.add(name);
   for (const dependency of Object.keys(manifest.dependencies ?? {})) {
     if (statSync(join(source, "node_modules", ...dependency.split("/")), { throwIfNoEntry: false })?.isDirectory()) {
       continue;
     }
-    copyRuntimePackage(cwd, destinationRoot, dependency, copied);
+    copyRuntimePackage(cwd, destinationRoot, dependency, copied, slim);
   }
 }
 
 /** Copies the worker scripts, agent files and their Node packages; every desktop bundle needs them. */
-export function stageAgentRuntime(cwd: string, playwrightRoot: string): void {
+export function stageAgentRuntime(cwd: string, playwrightRoot: string, slim = false): void {
   cpSync(join(cwd, "playwright-worker.mjs"), join(playwrightRoot, "worker.mjs"));
   cpSync(join(cwd, "playwright-worker.mjs"), join(playwrightRoot, "playwright-worker.mjs"));
   cpSync(join(cwd, "firefox-worker.mjs"), join(playwrightRoot, "firefox-worker.mjs"));
+  cpSync(join(cwd, "synchronizer-worker.mjs"), join(playwrightRoot, "synchronizer-worker.mjs"));
 
   const agentRoot = join(playwrightRoot, "agent");
   mkdirSync(agentRoot, { recursive: true });
@@ -232,7 +240,7 @@ export function stageAgentRuntime(cwd: string, playwrightRoot: string): void {
     "@playwright/mcp",
     "playwright",
   ]) {
-    copyRuntimePackage(cwd, playwrightRoot, dependency, copied);
+    copyRuntimePackage(cwd, playwrightRoot, dependency, copied, slim);
   }
 }
 

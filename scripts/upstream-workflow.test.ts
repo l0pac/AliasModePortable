@@ -1,0 +1,282 @@
+import { describe, expect, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const workflow = (name: string) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+
+describe('upstream automation trust boundary', () => {
+  test('local test workflow uploads a directly downloadable ZIP from the exact event commit', () => {
+    const source = workflow('portable-package.yml');
+    expect(source).toContain('workflow_call:');
+    expect(source).toContain('steps.upload.outputs.artifact-id');
+    expect(source).toContain('steps.package.outputs.hash');
+    expect(source).toContain('jobs.package.outputs.zip_sha256');
+    expect(source).toContain('jobs.package.outputs.artifact_id');
+    expect(source).toContain('permissions:\n  contents: read');
+    expect(source).toContain('ref: ${{ github.sha }}');
+    expect(source).toContain('persist-credentials: false');
+    expect(source).toContain('ALIASMODE_FORK_CHANNEL: test-local');
+    expect(source).toContain("$args = @('--managed', '--debug', '--record-tree', '--output-name', $name)");
+    expect(source).toContain("if ('${{ inputs.slim }}' -ne 'false') { $args += '--slim' }");
+    expect(source).toContain('default: true');
+    expect(source).toContain("if ('${{ inputs.slim }}' -eq 'false') {");
+    expect(source).toContain("$packageArgs = @($name, $env:GITHUB_SHA)");
+    expect(source).toContain('& $bun scripts/package-managed.ts @packageArgs');
+    expect(source).toContain('Get-FileHash');
+    expect(source).toContain('GITHUB_STEP_SUMMARY');
+    expect(source).toContain('actions/upload-artifact@v7');
+    expect(source).toContain('archive: false');
+    expect(source).not.toMatch(/secrets\.|: write|--update-trust-file|gh release|git push|pull_request/);
+  });
+
+  test('only the fork push signer has write permissions and it verifies the exact raw artifact', () => {
+    const ci = workflow('ci.yml');
+    const push = workflow('portable-test-local.yml');
+    expect(push).toContain('push:\n    branches: [main, feat/portable-launcher]');
+    expect(push).toContain('workflow_dispatch:');
+    expect(push).toContain("if: github.event_name == 'push' || github.ref == 'refs/heads/main'");
+    expect(push).toContain('uses: ./.github/workflows/portable-package.yml');
+    expect(ci).not.toContain('portable_test_zip');
+    expect(push).not.toMatch(/workflow_call|pull_request|secrets\./);
+    const [builder, signer] = push.split('\n  attest:\n');
+    for (const caller of [builder!]) {
+      expect(caller).toContain('uses: ./.github/workflows/portable-package.yml');
+      expect(caller).not.toContain(': write');
+    }
+    expect(signer).toContain("github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/portable-launcher')");
+    expect(signer).toContain('needs: package');
+    expect(signer).toContain('runs-on: ubuntu-latest');
+    expect(signer!.match(/[\w-]+: write/g)).toEqual(['id-token: write', 'attestations: write']);
+    expect(signer!.match(/uses: \S+/g)).toEqual(['uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6']);
+    expect(signer).not.toMatch(/checkout|unzip|gh run download|git clone/);
+    for (const binding of ['needs.package.outputs.artifact_id', 'needs.package.outputs.zip_sha256',
+      'actions/artifacts/$ARTIFACT_ID', '.name == $name', '.workflow_run.head_sha == $sha',
+      'gh api "$endpoint/zip"', 'sha256sum --check --strict', 'subject-path: ${{ steps.download.outputs.name }}',
+      'gh attestation verify "$ZIP_NAME" --repo "$GITHUB_REPOSITORY"', '--source-digest "$GITHUB_SHA"',
+      '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/portable-test-local.yml"', '--signer-digest "$GITHUB_SHA"']) {
+      expect(signer).toContain(binding);
+    }
+  });
+
+  test('PR portable workflow keeps the original Windows check and also verifies Slim with baseline Bun', () => {
+    const source = workflow('portable.yml');
+    expect(source).toContain('pull_request:');
+    expect(source).toContain('ref: ${{ github.sha }}');
+    expect(source).toContain('node scripts/verify-tracked.mjs $env:GITHUB_SHA');
+    expect(source).toContain('node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo');
+    expect(source).toContain('bun-windows-x64-baseline.zip');
+    expect(source).toContain('23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be');
+    expect(source).toContain('if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH)');
+    expect(source).toContain('bun run portable:build --debug');
+    expect(source).toContain('pwsh -NoProfile -File scripts/test-portable.ps1');
+    expect(source).toContain('bun run portable:build --managed --slim --debug --record-tree --output-name $name');
+    expect(source).toContain('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim');
+    expect(source).toContain('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked" -Slim');
+    expect(source.indexOf('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim'))
+      .toBeLessThan(source.indexOf('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked"'));
+    expect(source).toContain('GIT_CONFIG_KEY_0: core.autocrlf');
+    expect(source).toContain('GIT_CONFIG_VALUE_0: "false"');
+  });
+
+  test('daily and manual discovery have no publication path or PR dependency', () => {
+    const source = workflow('upstream-import.yml');
+    expect(workflow('portable.yml')).not.toContain('schedule:');
+    expect(source).toContain("cron: '17 6 * * *'");
+    expect(source).toContain("github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.UPSTREAM_IMPORT_ENABLED == 'true')");
+    expect(source).toContain("steps.release.outputs.state == 'new' || (github.event_name == 'workflow_dispatch' && inputs.check_current)");
+    expect(source).not.toMatch(/: write|secrets\.|persist-credentials: true|git push|gh pr|gh workflow|pull_request|publish:|self-hosted|continue-on-error/);
+    const [prepare, candidate] = source.split('\n  candidate:\n');
+    expect(prepare).toContain('node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$GITHUB_SHA" "$UPSTREAM_SHA"');
+    expect(prepare).toContain('git bundle create "$file" "$branch"');
+    expect(prepare).toContain('sha256sum');
+    expect(prepare).not.toMatch(/bun (install|test)|git checkout|cargo build/);
+    expect(candidate).toContain("needs.import.result == 'success' && needs.import.outputs.sha != ''");
+    expect(candidate).toContain('runs-on: windows-2022');
+    expect(candidate).toContain('BUNDLE_SHA256: ${{ needs.import.outputs.digest }}');
+    expect(candidate).toContain('node checks/scripts/upstream-bundle.mjs');
+    expect(candidate).toContain('../checks/scripts/upstream-windows.ps1 -Mode isolated');
+    expect(candidate).toContain('Upload test-only Windows Slim ZIP\n        if: success()');
+    for (const job of [prepare, candidate]) {
+      expect(job).toContain('contents: read');
+      expect(job).toContain('persist-credentials: false');
+      expect(job).toContain('::error');
+      expect(job).toContain('GITHUB_STEP_SUMMARY');
+      expect(job).toContain('actions/runs/');
+    }
+  });
+
+  test('both Windows gates verify the baseline, run the full suite and smoke the extracted Slim ZIP', () => {
+    const script = readFileSync(new URL('./upstream-windows.ps1', import.meta.url), 'utf8');
+    for (const step of ['bun-windows-x64-baseline.zip', '23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be',
+      'rustc -Vv', 'rustup show active-toolchain', 'bun install --frozen-lockfile', 'bun test --reporter=junit',
+      'check-windows-tests.ps1', 'bun run typecheck', 'bun run i18n:locales:check', 'desktop:prepare',
+      'cargo fmt', 'cargo test --locked', '--features managed-portable', 'Assert-ExactTree --after-cargo',
+      'bun run portable:build --managed --slim', '--record-tree', 'package-managed.ts" $name $sha --slim',
+      'test-portable.ps1" -Managed -Package "dist/$name.unpacked" -Slim', 'ZIP changed after verification']) {
+      expect(script).toContain(step);
+    }
+    const pin = JSON.parse(readFileSync(new URL('../portable/slim-browser.json', import.meta.url), 'utf8')).firefox;
+    for (const source of [script, workflow('portable.yml'), workflow('portable-package.yml'), workflow('firefox-compatibility.yml')]) {
+      expect(source).toContain('aliasmode-runtime-' + pin.version + '-r3');
+    }
+    expect(workflow('portable.yml')).toContain('check-windows-tests.ps1 -Report');
+  });
+
+  test('Firefox allocates Windows and Linux automatically, keeping the complete manual matrix', () => {
+    const source = workflow('firefox-compatibility.yml');
+    expect(source).toMatch(/on:\n  push:[\s\S]+\n  pull_request:[\s\S]+\n  workflow_dispatch:/);
+    expect(source).toContain('  windows:\n    runs-on: windows-latest');
+    expect(source).toContain('runs-on: ${{ matrix.runner }}');
+    const selection = /include: >-\s+\$\{\{ fromJSON\(github.event_name == 'workflow_dispatch' &&\s*'([^']+)' \|\|\s*'([^']+)'\) \}\}/.exec(source)!;
+    const manual = JSON.parse(selection[1]!);
+    const automatic = JSON.parse(selection[2]!);
+    expect(automatic).toEqual([manual[0]]);
+    expect(manual.map((row: any) => [row.runner, row.platform, row.architecture])).toEqual([
+      ['ubuntu-24.04', 'linux', 'x86_64'], ['macos-15', 'darwin', 'arm64'], ['macos-15-intel', 'darwin', 'x86_64'],
+    ]);
+    expect(source).not.toContain('continue-on-error');
+  });
+
+  test('import retries use an ancestor Git object and never checkout existing import content', () => {
+    const source = workflow('upstream-import-pr.yml');
+    expect(source).not.toContain('schedule:');
+    const gates = source.match(/^    if: .+$/gm);
+    const gate = "    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && vars.UPSTREAM_PR_ENABLED == 'true' && github.ref == 'refs/heads/main'";
+    expect(gates).toEqual([gate, gate + " && needs.import.result == 'success' && needs.import.outputs.import_sha != ''"]);
+    expect(source).toContain('persist-credentials: false');
+    expect(source).toContain('contents: read');
+    expect(source).toContain('--base upstream-candidate');
+    expect(source).toContain('--ref main');
+    expect(source).not.toContain('--base main');
+    expect(source).not.toContain('pull_request_target');
+    expect(source).toContain('git merge-base --is-ancestor "$base" "$GITHUB_SHA"');
+    expect(source).toContain('test "$sha" = "$EXISTING_SHA"');
+    expect(source).toContain('node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$BASE_SHA" "$UPSTREAM_SHA"');
+    expect(source).not.toContain('git checkout --detach');
+    expect(source).toContain('while IFS= read -r -d');
+    expect(source).not.toContain('tr -d');
+    expect(source).toContain('git bundle verify');
+    expect(source).toContain('git rev-parse FETCH_HEAD');
+    expect(source).toContain("if [[ \"$path\" == .github || \"$path\" == .github/* ]]");
+  });
+
+  test('candidate validation recreates import before passing its SHA to isolated Windows checks', () => {
+    const source = workflow('upstream-candidate-check.yml');
+    expect(source).toContain('workflow_dispatch:');
+    expect(source).toContain('head_sha:');
+    expect(source).toContain('types: [opened, synchronize, reopened, edited]');
+    expect(source).toContain('test "$GITHUB_REF" = refs/heads/main');
+    expect(source).toContain('git merge-base --is-ancestor "$base" "$GITHUB_SHA"');
+    expect(source).toContain('node scripts/upstream-import.mjs');
+    expect(source).toContain("test \"$(jq -er '.importSha' \"$RUNNER_TEMP/recreated-import.json\")\" = \"$EXPECTED_SHA\"");
+    expect(source).toContain('ref: ${{ needs.validate-candidate.outputs.verified_sha }}');
+    const writer = source.split(/^      - /m).find(step => step.includes('echo "verified_sha=$EXPECTED_SHA"'));
+    expect(writer).toContain('id: recreate');
+    expect(source).toContain('verified_sha: ${{ steps.recreate.outputs.verified_sha }}');
+    expect(source).toContain('tag: ${{ steps.validate.outputs.tag }}');
+    expect(source).toContain('../checks/scripts/upstream-windows.ps1 -Mode strict');
+    const upload = source.split('      - name: Upload managed package')[1]!;
+    expect(upload).not.toContain('always()');
+    expect(upload).toContain('verified_sha }}.zip');
+    expect(source).toContain('runs-on: windows-2022');
+    expect(source).toContain('contents/UPSTREAM_IMPORT.json?ref=$head');
+    expect(source).toContain('repos/$head_repo/git/commits/$head');
+    expect(source).toContain('repos/$head_repo/git/trees/$tree');
+    expect(source).toContain("metadata_count=\"$(jq -er 'length' <<< \"$metadata_entries\")\"");
+    expect(source).toContain('if [[ "$metadata_count" == 1 ]]; then');
+    expect(source).toContain("jq -e '.truncated == false and (.tree | type == \"array\")'");
+    expect(source).toContain("metadata_entries=\"$(jq -c '[.tree[] | select(.path == \"UPSTREAM_IMPORT.json\")]'");
+    expect(source).toContain(".[0].type == \"blob\" and .[0].mode == \"100644\"");
+    expect(source).toContain("(.baseSha | test(\"^[0-9a-f]{40}$\"))");
+    expect(source).toContain("(.patchHashes | type == \"array\" and all(.[];");
+    expect(source).toContain("Invalid or ambiguous UPSTREAM_IMPORT.json metadata.");
+    expect(source).toContain("Duplicate UPSTREAM_IMPORT.json tree entries.");
+    expect(source).toContain("Cannot safely inspect the merge commit tree.");
+    expect(source).toContain('[[ "$branch" =~ ^upstream-import/');
+    expect(source).toContain('.upstreamRepository == "aliasmode/aliasmode"');
+    expect(source).toContain('if-no-files-found: error');
+    expect(source).toContain('branches:');
+    expect(source).toContain('main');
+    expect(source).toContain('Build managed Windows package from exact SHA');
+    expect(source).toContain('upstream-slim-test-');
+    expect(source).toContain('pull-requests: read');
+    expect(source).not.toContain('contents: write');
+    expect(source).not.toContain('pull_request_target');
+    expect(source).not.toContain('secrets.');
+  });
+
+  test('Windows suite accepts only documented inactive cases with both required process scans', () => {
+    const script = join(import.meta.dir, 'check-windows-tests.ps1');
+    const policy = JSON.parse(readFileSync(join(import.meta.dir, 'windows-test-exclusions.json'), 'utf8'));
+    expect(policy).toHaveLength(30);
+    expect(readFileSync(script, 'utf8')).toContain('xfail|xpass');
+    const cwd = mkdtempSync(join(tmpdir(), 'windows-suite-'));
+    const report = join(cwd, 'report.xml'), log = join(cwd, 'suite.log');
+    const scans = ['native Windows scan lists this process with the same fields as WMI',
+      'the Windows process scan works when PATH has no PowerShell folder'];
+    const run = (mode = 'isolated', skipped = policy, passed = scans, suffix = '') => {
+      const rows = passed.map(name => `<testcase file="launcher.test.ts" name="${name}" assertions="1"/>`);
+      for (const {file, name} of skipped) rows.push(`<testcase file="${file}" name="${name}"><skipped/></testcase>`);
+      writeFileSync(report, `<testsuites tests="${rows.length}" failures="0" skipped="${skipped.length}"><testsuite><testsuite>${rows.join('')}</testsuite></testsuite></testsuites>`);
+      writeFileSync(log, `${passed.length} pass\n${skipped.length} skip\n0 fail\n${suffix}`);
+      const shell = Bun.which('pwsh') ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
+      return spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Report', report, '-Log', log, '-Mode', mode],
+        { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    };
+    try {
+      const ok = run();
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(run('strict').status).not.toBe(0);
+      expect(run('strict', []).status).toBe(0);
+      expect(run('isolated', [{ ...policy[0], file: 'another.test.ts' }, ...policy.slice(1)]).status).not.toBe(0);
+      expect(run('isolated', [...policy, policy[0]]).status).not.toBe(0);
+      expect(run('isolated', policy, scans.slice(1)).status).not.toBe(0);
+      expect(run('isolated', policy, scans, 'XPASS').status).not.toBe(0);
+      expect(run('isolated', policy, scans, '1 fail').status).not.toBe(0);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }, 60000);
+
+  test('actual tracked bytes are checked even when an install hides an edit from Git', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'tracked-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+    try {
+      git('init', '-q');
+      git('config', 'core.autocrlf', 'false');
+      const file = 'source with spaces.ts';
+      writeFileSync(join(cwd, file), 'original\n');
+      git('add', '--', file);
+      git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+      const sha = git('rev-parse', 'HEAD');
+      const verify = () => spawnSync('node', [join(import.meta.dir, 'verify-tracked.mjs'), sha],
+        { cwd, encoding: 'utf8', windowsHide: true });
+      expect(verify().status).toBe(0);
+      git('update-index', '--skip-worktree', file);
+      writeFileSync(join(cwd, file), 'modified\n');
+      expect(git('status', '--porcelain')).toBe('');
+      const result = verify();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('Tracked bytes changed: ' + file);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  test('import writes Git objects and an isolated index, never merges into the checkout', () => {
+    const source = readFileSync(new URL('./upstream-import.mjs', import.meta.url), 'utf8');
+    expect(source).toContain("'merge-tree', '--write-tree'");
+    expect(source).toContain("'commit-tree'");
+    expect(source).toContain('GIT_INDEX_FILE: indexPath');
+    expect(source).toContain("'--cached', '--3way'");
+    expect(source).toContain("'--name-only', '-z'");
+    expect(source).toContain('credential.helper=');
+    expect(source).toContain('GIT_CONFIG_GLOBAL: globalConfig');
+    expect(source).not.toContain("'merge', '--no-ff'");
+    expect(source).toContain("writeFileSync(globalConfig, '', { flag: 'wx' })");
+    expect(source).toContain('Import base must be a Git commit in the trusted main history');
+    expect(source).toContain("const testUpstream = process.env.ALIASMODE_TEST_UPSTREAM === '1' && process.env.ALIASMODE_UPSTREAM_REPOSITORY?.startsWith('file://')");
+    expect(source).toContain('changed.filter(githubPath)');
+    expect(source).toContain('stagedPaths.some(githubPath)');
+    expect(source).not.toContain("writeFileSync(join(root");
+    expect(source).not.toContain("'switch'");
+  });
+});

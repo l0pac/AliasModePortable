@@ -1,12 +1,40 @@
 [package]
 name = "aliasmode-desktop"
-version = "0.1.0-beta.80"
+version = "0.1.0-beta.82"
 description = "AliasMode Windows desktop shell"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 default-run = "aliasmode"
+
+[features]
+# Fork-only distribution. Installed builds retain the original layout.
+portable = []
+managed-portable = ["portable"]
+managed-portable-slim = ["managed-portable", "dep:zip", "dep:flate2"]
+
+[[bin]]
+name = "slim-helper"
+path = "src/bin/slim-helper.rs"
+required-features = ["managed-portable-slim"]
+
+# Explicit build target for the packaged Node host only.
+[[example]]
+name = "managed_host"
+path = "src/managed_host.rs"
+crate-type = ["cdylib"]
+required-features = ["managed-portable"]
+
+[[bin]]
+name = "portable-gui"
+path = "src/bin/portable-gui.rs"
+required-features = ["managed-portable"]
+
+[[bin]]
+name = "portable-console"
+path = "src/bin/portable-console.rs"
+required-features = ["managed-portable"]
 
 [lib]
 name = "aliasmode_desktop"
@@ -26,6 +54,8 @@ serde_json = "1.0.145"
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"], optional = true }
+flate2 = { version = "1.1.9", optional = true }
 hex = "0.4.3"
 rand = "0.9.2"
 reqwest = { version = "0.13.4", default-features = false, features = ["gzip", "json", "native-tls-no-alpn"] }
@@ -45,9 +75,11 @@ zeroize = "1.8.2"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_Registry",
   "Win32_System_Threading",

@@ -5,6 +5,7 @@ import process from "node:process";
 import { discoverRuntime } from "./runtime-client.mjs";
 import { configureClients, type SetupClient } from "./setup.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
+import { managedBuild, portableBuild, slimPortableBuild } from "../paths.ts";
 
 const VERSION = ALIASMODE_VERSION;
 // Tauri keeps Linux resources in lib/<productName> beside bin.
@@ -44,15 +45,20 @@ function runtimeRoot(): string {
 
 /** The aliasmode-mcp launcher next to the sidecar program; client configurations keep this path. */
 function helperExecutable(): string {
+  if (managedBuild) {
+    return join(dirname(desktopExecutable()), "aliasmode-mcp.exe");
+  }
   return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
 }
 
-function desktopExecutable(): string {
-  return process.env.ALIASMODE_DESKTOP_EXE
-    || join(dirname(process.execPath), process.platform === "win32" ? "AliasMode.exe" : "aliasmode");
+export function desktopExecutable(): string {
+  if (slimPortableBuild) return join(dirname(process.execPath), "..", "AliasModePortable.exe");
+  if (managedBuild) return join(dirname(process.execPath), "..", "..", "..", "AliasModePortable.exe");
+  return join(dirname(process.execPath), process.platform === "win32" ? (portableBuild ? "aliasmode.exe" : "AliasMode.exe") : "aliasmode");
 }
 
 function nodeExecutable(root: string): string {
+  if (slimPortableBuild) return join(dirname(process.execPath), "node.exe");
   return join(root, "node", process.platform === "win32" ? "node.exe" : "node");
 }
 
@@ -92,31 +98,57 @@ function diagnose(message: string): void {
 }
 
 async function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  return await new Promise((resolveCode, reject) => {
-    const child = spawn(command, args, {
-      stdio: ["pipe", "inherit", "inherit"],
-      windowsHide: true,
-      env,
-    });
-    diagnose(`child started pid=${child.pid ?? 0}`);
-    const childInput = child.stdin!;
-    let childInputEnded = false;
-    const endChildInput = (event: string) => {
-      diagnose(`stdin ${event}`);
-      if (childInputEnded) return;
-      childInputEnded = true;
-      childInput.end();
-    };
-    process.stdin.pipe(childInput, { end: false });
-    process.stdin.once("end", () => endChildInput("end"));
-    process.stdin.once("close", () => endChildInput("close"));
-    childInput.once("finish", () => diagnose("child stdin finish"));
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      diagnose(`child exited code=${code ?? 1}`);
-      resolveCode(code ?? 1);
-    });
+  const { promise, resolve: resolveCode, reject } = Promise.withResolvers<number>();
+  const child = spawn(command, args, {
+    stdio: ["pipe", "inherit", "inherit"],
+    windowsHide: true,
+    env,
   });
+  diagnose(`child started pid=${child.pid ?? 0}`);
+  const childInput = child.stdin!;
+  let childInputEnded = false;
+  const endChildInput = (event: string) => {
+    diagnose(`stdin ${event}`);
+    if (childInputEnded) return;
+    childInputEnded = true;
+    try { childInput.end(); } catch {}
+  };
+  const onEnd = () => endChildInput("end");
+  const onClose = () => endChildInput("close");
+  const forwardSigint = () => {
+    diagnose("forwarding SIGINT to child");
+    endChildInput("SIGINT");
+    try { child.kill("SIGINT"); } catch {}
+  };
+  const forwardSigterm = () => {
+    diagnose("forwarding SIGTERM to child");
+    endChildInput("SIGTERM");
+    try { child.kill("SIGTERM"); } catch {}
+  };
+  const cleanup = () => {
+    process.stdin.unpipe(childInput);
+    process.stdin.off("end", onEnd);
+    process.stdin.off("close", onClose);
+    process.off("SIGINT", forwardSigint);
+    process.off("SIGTERM", forwardSigterm);
+  };
+  childInput.on("error", () => {});
+  process.stdin.pipe(childInput, { end: false });
+  process.stdin.once("end", onEnd);
+  process.stdin.once("close", onClose);
+  process.once("SIGINT", forwardSigint);
+  process.once("SIGTERM", forwardSigterm);
+  childInput.once("finish", () => diagnose("child stdin finish"));
+  child.once("error", (error) => {
+    cleanup();
+    reject(error);
+  });
+  child.once("exit", (code, signal) => {
+    cleanup();
+    diagnose(`child exited code=${code ?? 1} signal=${signal ?? "none"}`);
+    resolveCode(code ?? (signal ? 0 : 1));
+  });
+  return promise;
 }
 
 async function serve(): Promise<never> {
@@ -126,7 +158,14 @@ async function serve(): Promise<never> {
   if (!existsSync(node) || !existsSync(host)) throw new Error("packaged AliasMode MCP runtime is incomplete");
   const code = await runProcess(node, [host], childEnvironment({
     ALIASMODE_APP_VERSION: VERSION,
-    ALIASMODE_DESKTOP_EXE: desktopExecutable(),
+    ...(managedBuild ? {
+      ALIASMODE_PORTABLE_RUN: process.env.ALIASMODE_PORTABLE_RUN,
+      ALIASMODE_PORTABLE_DATA: process.env.ALIASMODE_PORTABLE_DATA,
+      ALIASMODE_PORTABLE_APP: process.env.ALIASMODE_PORTABLE_APP,
+    } : {}),
+    // Portable fork: the host must discover the same desktop as its launcher.
+    ...(portableBuild && process.env.ALIASMODE_RUNTIME_DESCRIPTOR
+      ? { ALIASMODE_RUNTIME_DESCRIPTOR: process.env.ALIASMODE_RUNTIME_DESCRIPTOR } : {}),
   }));
   process.exit(code);
 }

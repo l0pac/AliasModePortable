@@ -51,6 +51,12 @@ fn parse_preference(bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn show_window(window: &WebviewWindow) {
+    if window
+        .state::<std::sync::Arc<shutdown::CloseState>>()
+        .stopping()
+    {
+        return;
+    }
     // A --background start hides itself on each page load until a reveal is requested.
     window
         .app_handle()

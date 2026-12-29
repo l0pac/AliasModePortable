@@ -1,0 +1,152 @@
+[
+  {
+    "file": "autofill-browser.test.ts",
+    "name": "profile extension fills multi-step React forms, new tabs and surviving browsers",
+    "reason": "Opt-in browser fixture is not configured"
+  },
+  {
+    "file": "launcher.test.ts",
+    "name": "exact process matching adopts Linux deleted executables and quarantines wrong binaries",
+    "reason": "Off-Windows process behaviour"
+  },
+  {
+    "file": "launcher.test.ts",
+    "name": "the native Windows scan throws off Windows so the WMI fallback runs",
+    "reason": "Off-Windows process behaviour"
+  },
+  {
+    "file": "pending-sync.test.ts",
+    "name": "pending sync queue close releases the database file after transactions ran",
+    "reason": "Linux file descriptor check"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "bootstrap returns a structured error when the worker cannot load",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "importing the worker has no stdin or stdout side effects",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker imports all sites without replacing existing cookies and restores complete Cloud jars",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker adds exactly one cookie without clearing the live jar",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "installed worker loads its packaged ESM dependency",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker retries until the persistent context appears without creating an incognito context",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "search provider uses the managed browser and closes only its temporary settings page",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "profile card setup preserves a minimized browser window",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker restore failures preserve operation and outcome details",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "capture failures identify connection, context, cookies, and detach without raw errors",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker captures arbitrary web sessions, rejects malformed captures, and restores safely",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker replaces stale pages and attempts every restored tab after a failure",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker reuses startup pages and removes only the exact first-run page",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker leaves Telegram unread when its IndexedDB read fails and applies empty tombstones",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker captures current localStorage for a closed known origin",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker proves hidden target identity through marker collisions and cleans independently",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker preserves Telegram direct-CDP allowlists through a hidden target",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker falls back safely when a live page changes origin during capture",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "playwright-runtime.test.ts",
+    "name": "worker leaves an attached Telegram page unread when it cannot be read",
+    "reason": "Bun-as-Node fixture is Unix only"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "real Cloud lifecycle restores through authenticated HTTP",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "real Cloud lifecycle restores through authenticated SOCKS5",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "real AliasMode launch authenticates and browses through SOCKS5",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "real AliasMode launch authenticates and browses through HTTP",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "wrong SOCKS5 credentials block browser egress",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "proxy-live.test.ts",
+    "name": "wrong HTTP credentials block browser egress",
+    "reason": "LIVE proxy credentials are not supplied"
+  },
+  {
+    "file": "store.test.ts",
+    "name": "close releases the database file after transactions ran",
+    "reason": "Linux file descriptor check"
+  }
+]

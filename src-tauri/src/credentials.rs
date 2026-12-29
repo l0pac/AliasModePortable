@@ -106,6 +106,21 @@ pub fn credential_delete(
 }
 
 #[cfg(windows)]
+fn windows_target(key: CredentialKey) -> Result<Vec<u16>, String> {
+    // Portable fork: never reuse an installed copy's Windows credentials.
+    #[cfg(feature = "portable")]
+    let target = {
+        use sha2::{Digest, Sha256};
+        let data = crate::data_dir::from_exe()?;
+        let scope = hex::encode(Sha256::digest(data.as_os_str().as_encoded_bytes()));
+        format!("AliasModePortable/{scope}/{}", key.target())
+    };
+    #[cfg(not(feature = "portable"))]
+    let target = key.target();
+    Ok(target.encode_utf16().chain(Some(0)).collect())
+}
+
+#[cfg(windows)]
 fn read_secret(key: CredentialKey) -> Result<Option<String>, String> {
     use std::{ffi::c_void, ptr, slice};
     use windows::{
@@ -113,7 +128,7 @@ fn read_secret(key: CredentialKey) -> Result<Option<String>, String> {
         Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC},
     };
 
-    let target: Vec<u16> = key.target().encode_utf16().chain(Some(0)).collect();
+    let target = windows_target(key)?;
     let mut credential: *mut CREDENTIALW = ptr::null_mut();
     let result = unsafe {
         CredReadW(
@@ -159,7 +174,7 @@ fn write_secret(key: CredentialKey, bytes: &[u8]) -> Result<(), String> {
         },
     };
 
-    let mut target: Vec<u16> = key.target().encode_utf16().chain(Some(0)).collect();
+    let mut target = windows_target(key)?;
     let mut blob = bytes.to_vec();
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
@@ -183,7 +198,7 @@ fn delete_secret(key: CredentialKey) -> Result<(), String> {
         Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC},
     };
 
-    let target: Vec<u16> = key.target().encode_utf16().chain(Some(0)).collect();
+    let target = windows_target(key)?;
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),
         Err(error) if error.code().0 as u32 == 0x8007_0490 => Ok(()),

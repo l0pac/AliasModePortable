@@ -1,4 +1,6 @@
 node_modules
+# Portable fork: Bun's downloaded cross-compilation runtime
+/.bun-cache/
 *.log
 dist/
 target/
@@ -40,3 +42,6 @@ extensions/
 data/
 firefox/
 playwright/
+
+# Windows synthetic recovery labs (never packaged)
+/portable/recovery/.labs/

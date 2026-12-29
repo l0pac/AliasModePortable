@@ -1,0 +1,63 @@
+name: Portable test-local Windows x64
+on:
+  push:
+    branches: [main, feat/portable-launcher]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/portable-package.yml
+    permissions:
+      contents: read
+
+  attest:
+    needs: package
+    if: github.event_name == 'push' && github.repository == 'l0pac/AliasModePortable' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/portable-launcher')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check artifact identity and download the exact raw ZIP without extracting it
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
+          EXPECTED_SHA256: ${{ needs.package.outputs.zip_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          name="AliasModePortable-x64-${GITHUB_SHA:0:12}.zip"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          gh api "$endpoint" | jq -e --arg name "$name" --arg digest "sha256:$EXPECTED_SHA256" \
+            --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg id "$ARTIFACT_ID" '
+              (.id | tostring) == $id and .name == $name and .digest == $digest and
+              .expired == false and (.workflow_run.id | tostring) == $run and
+              .workflow_run.head_sha == $sha'
+          gh api "$endpoint/zip" > "$name"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$name" | sha256sum --check --strict -
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Attest the verified ZIP
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ steps.download.outputs.name }}
+          create-storage-record: false
+      - name: Verify the push provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP_NAME: ${{ steps.download.outputs.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh attestation verify "$ZIP_NAME" --repo "$GITHUB_REPOSITORY" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/portable-test-local.yml" \
+            --signer-digest "$GITHUB_SHA"

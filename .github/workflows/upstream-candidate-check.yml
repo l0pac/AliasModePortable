@@ -1,0 +1,203 @@
+name: Isolated upstream candidate checks
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open upstream import PR number
+        type: number
+        required: true
+      head_sha:
+        description: Exact import commit to build
+        type: string
+        required: true
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: upstream-candidate-${{ github.event.pull_request.head.sha || inputs.head_sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  reject-import-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse direct import merge into main by commit provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$EVENT_BASE_REF" = main
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          head="$(jq -er '.head.sha' <<< "$pr")"
+          head_repo="$(jq -er '.head.repo.full_name' <<< "$pr")"
+          branch="$(jq -er '.head.ref' <<< "$pr")"
+          test "$head" = "$EVENT_HEAD_SHA"
+          test "$head_repo" = "$GITHUB_REPOSITORY"
+          if [[ "$branch" == upstream-import/* ]]; then
+            echo 'Upstream import branches are test-only and cannot target main.'
+            exit 1
+          fi
+          commit="$(gh api "repos/$head_repo/git/commits/$head")"
+          parents="$(jq -er '.parents | length' <<< "$commit")"
+          if [[ "$parents" == 2 ]]; then
+            tree="$(jq -er '.tree.sha' <<< "$commit")"
+            tree_contents="$(gh api "repos/$head_repo/git/trees/$tree")"
+            jq -e '.truncated == false and (.tree | type == "array")' <<< "$tree_contents" >/dev/null || {
+              echo 'Cannot safely inspect the merge commit tree.' >&2
+              exit 1
+            }
+            metadata_entries="$(jq -c '[.tree[] | select(.path == "UPSTREAM_IMPORT.json")]' <<< "$tree_contents")"
+            metadata_count="$(jq -er 'length' <<< "$metadata_entries")"
+            if [[ "$metadata_count" == 1 ]]; then
+              jq -e '.[0].type == "blob" and .[0].mode == "100644"' <<< "$metadata_entries" >/dev/null || {
+                echo 'Ambiguous UPSTREAM_IMPORT.json tree entry.' >&2
+                exit 1
+              }
+              metadata="$(gh api "repos/$head_repo/contents/UPSTREAM_IMPORT.json?ref=$head")"
+              payload="$(jq -er '.content' <<< "$metadata" | base64 -d)"
+              jq -e '.schema == 1 and .upstreamRepository == "aliasmode/aliasmode" and (.upstreamTag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")) and (.upstreamSha | test("^[0-9a-f]{40}$")) and (.baseSha | test("^[0-9a-f]{40}$")) and (.patchHashes | type == "array" and all(.[]; (.name | type == "string") and (.sha256 | test("^[0-9a-f]{64}$"))))' <<< "$payload" >/dev/null || {
+                echo 'Invalid or ambiguous UPSTREAM_IMPORT.json metadata.' >&2
+                exit 1
+              }
+              echo 'Upstream import PRs are test-only and cannot target main.'
+              exit 1
+            elif [[ "$metadata_count" != 0 ]]; then
+              echo 'Duplicate UPSTREAM_IMPORT.json tree entries.' >&2
+              exit 1
+            fi
+          fi
+          echo "Main PR head $head is not a direct schema-1 upstream import."
+
+  validate-candidate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      verified_sha: ${{ steps.recreate.outputs.verified_sha }}
+      tag: ${{ steps.validate.outputs.tag }}
+    steps:
+      - name: Validate trusted dispatch and exact open test-branch PR
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_PR: ${{ inputs.pr }}
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR")"
+          test "$(jq -er '.state' <<< "$pr")" = open
+          test "$(jq -er '.base.ref' <<< "$pr")" = upstream-candidate
+          test "$(jq -er '.head.repo.full_name' <<< "$pr")" = "$GITHUB_REPOSITORY"
+          test "$(jq -er '.head.sha' <<< "$pr")" = "$EXPECTED_SHA"
+          branch="$(jq -er '.head.ref' <<< "$pr")"
+          [[ "$branch" =~ ^upstream-import/v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          tag="${branch#upstream-import/}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Recreate and verify import using trusted main logic
+        id: recreate
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+          TAG: ${{ steps.validate.outputs.tag }}
+          PR_NUMBER: ${{ inputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          parents="$(git show -s --format=%P "$EXPECTED_SHA")"
+          read -r base upstream extra <<< "$parents"
+          test -n "$base" && test -n "$upstream" && test -z "${extra:-}"
+          test "$(git cat-file -t "$base")" = commit
+          git merge-base --is-ancestor "$base" "$GITHUB_SHA"
+          metadata="$(git show "$EXPECTED_SHA:UPSTREAM_IMPORT.json")"
+          jq -e --arg tag "$TAG" --arg base "$base" --arg upstream "$upstream" \
+            '.schema == 1 and .upstreamRepository == "aliasmode/aliasmode" and .upstreamTag == $tag and .baseSha == $base and .upstreamSha == $upstream' <<< "$metadata" >/dev/null
+          node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$base" > "$RUNNER_TEMP/recreated-import.json"
+          test "$(jq -er '.importSha' "$RUNNER_TEMP/recreated-import.json")" = "$EXPECTED_SHA"
+          echo "verified_sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
+
+  candidate:
+    needs: validate-candidate
+    if: github.event_name == 'workflow_dispatch' && needs.validate-candidate.result == 'success'
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      ALIASMODE_FORK_CHANNEL: test-local
+      EXPECTED_SHA: ${{ needs.validate-candidate.outputs.verified_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-candidate.outputs.verified_sha }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify checked out exact candidate SHA
+        shell: pwsh
+        run: |
+          $actual = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_SHA) { throw 'Candidate checkout SHA mismatch' }
+          $paths = git -C source diff-tree --no-commit-id -r --name-only -z "$env:EXPECTED_SHA^1" $env:EXPECTED_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect import diff' }
+          $paths -split "`0" | Where-Object { $_ -and ($_.StartsWith('.github/', [StringComparison]::Ordinal) -or $_ -ceq '.github') } | ForEach-Object { throw "Candidate changes .github path: $_" }
+          Set-Location source
+          node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA
+          if ($LASTEXITCODE) { throw 'Candidate tree differs before install' }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+          components: rustfmt
+      - name: Build managed Windows package from exact SHA (strict Slim)
+        working-directory: source
+        shell: pwsh
+        run: ../checks/scripts/upstream-windows.ps1 -Mode strict
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-test-logs-${{ needs.validate-candidate.outputs.verified_sha }}
+          path: |
+            ${{ runner.temp }}/bun-tests.log
+            ${{ runner.temp }}/bun-tests.xml
+            ${{ runner.temp }}/rust-tests.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload managed package
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: source/dist/upstream-slim-test-${{ needs.validate-candidate.outputs.verified_sha }}.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report failure
+        if: failure()
+        run: |
+          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          Write-Host "::error title=Strict Slim failed::$run"
+          "Strict Slim failed - [run]($run)" | Add-Content $env:GITHUB_STEP_SUMMARY

@@ -275,18 +275,44 @@ async fn wait_for_health(port: u16, nonce: &str, root: &Path) -> Result<(), Stri
     }
 }
 
-fn scrubbed_sidecar_command(app: &AppHandle) -> Result<Command, String> {
-    Ok(app
+fn scrubbed_sidecar_command(app: &AppHandle, data: &Path) -> Result<Command, String> {
+    #[cfg(not(feature = "managed-portable-slim"))]
+    let command = app
         .shell()
         .sidecar("aliasmode-sidecar")
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    // The readiness PID must be the owned Bun child, never a forwarding stub.
+    #[cfg(feature = "managed-portable-slim")]
+    let command = {
+        let runtime = crate::data_dir::desktop_runtime()?;
+        app.shell()
+            .command(&runtime.bun)
+            .args(&runtime.args)
+            .env_clear()
+            .envs(crate::slim::environment())
+    };
+    let command = command
         .env("CLOAKBROWSER_DOWNLOAD_URL", "")
         .env("ALIASMODE_ACCESS_TOKEN", "")
         .env("ALIASMODE_REFRESH_TOKEN", "")
         .env("ALIASMODE_DEVICE_CREDENTIAL", "")
         .env("ALIASMODE_QUEUE_ENCRYPTION_KEY", "")
+        .env("ALIASMODE_DATA_DIR", "")
+        .env("ALIASMODE_RUNTIMES_DIR", "")
+        .env("ALIASMODE_STORAGE_WARNING", "")
         .env("HUB_URL", "")
-        .env("HUB_PASSWORD", ""))
+        .env("HUB_PASSWORD", "");
+    // Both server and import start Bun in the validated data directory.
+    // Before JS entry Bun 1.2 needs an ASCII relative TEMP on Windows.
+    #[cfg(feature = "managed-portable")]
+    let command = command
+        .current_dir(data)
+        .env("TEMP", "tmp")
+        .env("TMP", "tmp")
+        .env("TMPDIR", "tmp");
+    #[cfg(not(feature = "managed-portable"))]
+    let _ = data;
+    Ok(command)
 }
 
 fn import_command_args(
@@ -316,9 +342,11 @@ pub async fn run_import(
     source: Option<&Path>,
     profile_root: Option<&Path>,
 ) -> Result<ImportRecord, String> {
-    let (mut events, child) = scrubbed_sidecar_command(app)?
+    let command = scrubbed_sidecar_command(app, data_dir)?;
+    #[cfg(not(feature = "managed-portable"))]
+    let command = command.current_dir(data_dir.parent().unwrap_or(data_dir));
+    let (mut events, child) = command
         .args(import_command_args(data_dir, source, profile_root))
-        .current_dir(data_dir.parent().unwrap_or(data_dir))
         .spawn()
         .map_err(|error| error.to_string())?;
     let mut stdout = Vec::new();
@@ -337,12 +365,14 @@ pub async fn run_import(
         .map_err(|_| "Cloakpit import sidecar returned an invalid result".to_owned())
 }
 
-fn command_args(data_dir: &Path) -> Vec<OsString> {
+fn command_args(default_data_dir: &Path, data_dir: &Path) -> Vec<OsString> {
     vec![
         "start".into(),
         "--desktop-stdio".into(),
         "--desktop-root".into(),
         data_dir.as_os_str().to_owned(),
+        "--default-state-root".into(),
+        default_data_dir.as_os_str().to_owned(),
         "--state-root".into(),
         data_dir.as_os_str().to_owned(),
         "--db".into(),
@@ -385,16 +415,20 @@ fn should_present_unexpected_exit(shutting_down: bool) -> bool {
 
 pub async fn launch_and_verify(
     app: &AppHandle,
+    default_data_dir: &Path,
     data_dir: &Path,
+    runtimes_dir: Option<&Path>,
+    storage_warning: Option<&str>,
     firefox: &FirefoxRuntime,
     playwright_runtime: &Path,
     nonce: &str,
     agent_nonce: &str,
     background: bool,
 ) -> Result<(SidecarSupervisor, u16), String> {
-    let mut command = scrubbed_sidecar_command(app)?
-        .args(command_args(data_dir))
+    let mut command = scrubbed_sidecar_command(app, data_dir)?
+        .args(command_args(default_data_dir, data_dir))
         .current_dir(data_dir)
+        .env("ALIASMODE_DEFAULT_DATA_DIR", default_data_dir)
         .env("ALIASMODE_DESKTOP_NONCE", nonce)
         .env("ALIASMODE_AGENT_NONCE", agent_nonce)
         .env("ALIASMODE_BACKGROUND", if background { "1" } else { "0" })
@@ -402,6 +436,12 @@ pub async fn launch_and_verify(
         .env("ALIASMODE_PLAYWRIGHT_RUNTIME", playwright_runtime)
         .env("ALIASMODE_FIREFOX_BINARY_PATH", &firefox.executable)
         .env("ALIASMODE_FIREFOX_BINARY_SHA256", &firefox.sha256);
+    if let Some(dir) = runtimes_dir {
+        command = command.env("ALIASMODE_RUNTIMES_DIR", dir);
+    }
+    if let Some(warning) = storage_warning {
+        command = command.env("ALIASMODE_STORAGE_WARNING", warning);
+    }
     // Chromium 155 on Windows draws pages at the primary display's scale, as Chrome does there.
     // New profiles get a screen no smaller than that display; Firefox profiles get the display.
     // A Firefox window opens inside its available area (without the taskbar, or menu bar and Dock).
@@ -552,7 +592,9 @@ pub async fn launch_and_verify(
                             "AliasMode sidecar exited unexpectedly (code {:?})",
                             exit.code
                         );
-                        present_unexpected_exit(&app, exit.code);
+                        if !background {
+                            present_unexpected_exit(&app, exit.code);
+                        }
                         app.exit(1);
                     }
                     break;
@@ -655,6 +697,34 @@ mod tests {
             verify_health_record(&record, &"cd".repeat(32), Path::new("C:\\AliasMode")).is_err()
         );
         assert!(verify_health_record(&record, NONCE, Path::new("C:\\Other")).is_err());
+    }
+
+    #[test]
+    fn command_args_pass_default_and_active_storage_roots() {
+        let data_dir = Path::new(r"D:\AliasModeData");
+        let args = super::command_args(
+            Path::new(r"C:\Users\Alias\AppData\Roaming\com.aliasmode.desktop"),
+            data_dir,
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("start"),
+                OsString::from("--desktop-stdio"),
+                OsString::from("--desktop-root"),
+                OsString::from(r"D:\AliasModeData"),
+                OsString::from("--default-state-root"),
+                OsString::from(r"C:\Users\Alias\AppData\Roaming\com.aliasmode.desktop"),
+                OsString::from("--state-root"),
+                OsString::from(r"D:\AliasModeData"),
+                OsString::from("--db"),
+                data_dir.join("profiles.sqlite").into_os_string(),
+                OsString::from("--data-root"),
+                data_dir.join("profiles").into_os_string(),
+                OsString::from("--port"),
+                OsString::from("0"),
+            ],
+        );
     }
 
     #[test]

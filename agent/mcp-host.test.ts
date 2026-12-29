@@ -129,6 +129,10 @@ test("MCP host preserves Windows environment keys case-insensitively", () => {
     Path: "system path",
     TEMP: "temp",
     ALIASMODE_LIVE_PROXY_PASS: "secret",
+    ALIASMODE_DESKTOP_EXE: "wrong.exe",
+    ALIASMODE_PORTABLE_RUN: "a".repeat(32),
+    ALIASMODE_PORTABLE_DATA: "wrong",
+    ALIASMODE_PORTABLE_APP: "wrong",
     GITHUB_TOKEN: "secret",
   };
   sanitizeEnvironment(env);

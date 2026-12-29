@@ -2,17 +2,21 @@
 
 ## AliasMode Portable для Windows x64
 
-**Тестовая сборка beta.81**
+**Экспериментальная тестовая сборка Slim.** Это независимая Windows-ветка AliasMode. Исходный проект - [aliasmode/aliasmode](https://github.com/aliasmode/aliasmode).
+Ссылки ниже на установщики ведут к сборкам оригинального проекта.
 
-[![Скачать тестовый ZIP beta.81](https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D1%82%D0%B5%D1%81%D1%82%D0%BE%D0%B2%D1%8B%D0%B9%20ZIP%20beta.81-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/l0pac/AliasModePortable/actions/runs/52304311735/artifacts/18054905920)
+[![Скачать Slim Windows x64](https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20Slim%20Windows%20x64-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/l0pac/AliasModePortable/actions?query=workflow%3A%22Portable+test-local+Windows+x64%22+is%3Asuccess)
+[Открыть список успешных Portable test-local запусков](https://github.com/l0pac/AliasModePortable/actions?query=workflow%3A%22Portable+test-local+Windows+x64%22+is%3Asuccess)
 
-[Прямая ссылка на ZIP](https://github.com/l0pac/AliasModePortable/actions/runs/52304311735/artifacts/18054905920) · [Успешные сборки `feat/portable-launcher`](https://github.com/l0pac/AliasModePortable/actions?query=branch%3Afeat%2Fportable-launcher+status%3Asuccess) · [Releases](https://github.com/l0pac/AliasModePortable/releases)
+[Оригинальный AliasMode](https://github.com/aliasmode/aliasmode) · [Исходники и инструкция разработчика](portable/README.md)
 
 </div>
 
-- **Скачивание:** нужен вход в GitHub. Доступ к артефакту открыт до **4 января 2027 UTC**. Если ссылка не открывается, используйте [список успешных сборок ветки `feat/portable-launcher`](https://github.com/l0pac/AliasModePortable/actions?query=branch%3Afeat%2Fportable-launcher+status%3Asuccess).
-- **Запуск:** распакуйте ZIP в пустую папку на диске NTFS и запустите `AliasModePortable.exe`. Нужен [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/).
-- **Обновления:** сборка тестовая, без автообновлений. Публичный релиз не заявлен. Будущие выпуски: [Releases](https://github.com/l0pac/AliasModePortable/releases).
+- Чтобы скачать архив, откройте успешный запуск и выберите ZIP в разделе **Artifacts**. Для скачивания нужен вход в GitHub. Артефакты временные, поэтому перед скачиванием проверьте дату запуска и статус **success**.
+- Для запуска нужны Windows 10/11 x64, NTFS и установленный [Microsoft WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Сетевые папки и другие файловые системы не поддерживаются.
+- При первом запуске распакуйте ZIP в новую пустую папку и запустите `AliasModePortable.exe`. Для переноса закройте приложение, скопируйте всю папку комплекта на NTFS и запустите его из нового места.
+- Для резервной копии закройте приложение и скопируйте весь комплект в отдельную папку. Импорт Local данных выполняется до первого запуска командой `aliasmode-cli.exe portable-import`. Сначала сделайте резервные копии источника и назначения. Подробности и ограничения описаны в [Portable README](portable/README.md) и [MANAGED.md](portable/MANAGED.md).
+- Это тестовый пакет, а не публичный релиз. Автообновления и автоподписанные обновления не включены. Не используйте его как единственную копию данных.
 
 ---
 
@@ -23,6 +27,8 @@ AliasMode is a free, open-source [antidetect browser](https://aliasmode.com/) an
 Chinese version: [简体中文](README.zh-CN.md)
 
 > **Status:** public beta for Windows, macOS, and Linux. Download the current version from [aliasmode.com/download](https://aliasmode.com/download/).
+
+**Community:** ask questions and get release news on Telegram: [English](https://t.me/aliasmode) · [中文](https://t.me/aliasmodeZH) · [Русский](https://t.me/aliasmodeRU)
 
 ## Quick facts
 
@@ -41,7 +47,7 @@ Chinese version: [简体中文](README.zh-CN.md)
 
 Browser cache, history, downloads, and temporary files remain local in both modes.
 
-## Portable mode
+## Legacy portable mode in a conventional build
 
 To keep all AliasMode state next to the app, place an empty file named `portable` or `portable.txt` beside the AliasMode executable before starting it. A `data` directory beside the executable also turns portable mode on. The app then keeps profiles, browser downloads, logs, and the database in that `data` directory instead of the operating system application data folder, so the whole folder can be moved to another Windows installation.
 
@@ -165,6 +171,8 @@ On macOS the helper is `/Applications/AliasMode.app/Contents/MacOS/aliasmode-mcp
 Setup configures Claude Code, Codex, OpenClaw, and Hermes when installed. Its JSON result also includes generic stdio MCP configuration. Restart an active agent harness after setup so it loads the new server.
 
 Agents can create profiles, open several headful or headless browsers, select one browser, and use the full pinned Playwright MCP tool set. AliasMode remains responsible for browser processes, profile locks, Cloud sessions, capture, and safe close. Local mode needs no account and does not contact AliasMode Cloud.
+
+An agent skill covering AliasMode's MCP tools, JSON CLI, Local API, and Script Library workflows is included at [skills/aliasmode/SKILL.md](skills/aliasmode/SKILL.md).
 
 Cloud mode can also expose one specific Windows installation to a remote Streamable HTTP MCP client. Keep AliasMode open on that Windows device. Open **Account & Settings → Remote MCP** and copy its pinned server URL. Claude.ai and ChatGPT connect through AliasMode sign-in and OAuth. Claude Code and other bearer-capable clients can also use the displayed access key in a secret header. See the [Claude and ChatGPT connector guide](https://aliasmode.com/docs/connectors/) for the complete setup and Playwright workflow.
 

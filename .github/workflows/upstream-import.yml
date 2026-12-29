@@ -1,0 +1,167 @@
+name: Upstream Windows Slim (test only)
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      check_current:
+        description: Verify the imported beta and build the exact main commit
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.UPSTREAM_IMPORT_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      state: ${{ steps.release.outputs.state }}
+      tag: ${{ steps.release.outputs.tag }}
+      upstream: ${{ steps.release.outputs.upstream }}
+      sha: ${{ steps.bundle.outputs.sha }}
+      digest: ${{ steps.bundle.outputs.digest }}
+      artifact: ${{ steps.bundle.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published beta, tag and ancestry
+        id: release
+        env:
+          CHECK_CURRENT: ${{ github.event_name == 'workflow_dispatch' && inputs.check_current }}
+        run: node scripts/upstream-release.mjs
+      - name: Prepare source-only test branch without checking it out
+        id: bundle
+        if: steps.release.outputs.state == 'new' || (github.event_name == 'workflow_dispatch' && inputs.check_current)
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          UPSTREAM_SHA: ${{ steps.release.outputs.upstream }}
+          STATE: ${{ steps.release.outputs.state }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$STATE" == new ]]; then
+            result="$RUNNER_TEMP/import.json"
+            node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$GITHUB_SHA" "$UPSTREAM_SHA" > "$result" || {
+              status=$?
+              if [[ "$status" == 2 ]]; then echo "conflict=true" >> "$GITHUB_OUTPUT"; fi
+              exit "$status"
+            }
+            branch="refs/heads/upstream-import/$TAG"
+            sha="$(jq -er '.importSha' "$result")"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git show -s --format=%P "$sha")" = "$GITHUB_SHA $UPSTREAM_SHA"
+          else
+            test "$STATE" = included
+            git merge-base --is-ancestor "$UPSTREAM_SHA" "$GITHUB_SHA"
+            branch="refs/heads/upstream-current/$TAG"
+            sha="$GITHUB_SHA"
+            git update-ref "$branch" "$sha" ""
+          fi
+          test "$(git rev-parse "$branch")" = "$sha"
+          file="$RUNNER_TEMP/candidate.bundle"
+          git bundle create "$file" "$branch"
+          git bundle verify "$file"
+          test "$(git bundle list-heads "$file")" = "$sha $branch"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "artifact=upstream-source-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: success() && steps.bundle.outputs.sha != ''
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: ${{ runner.temp }}/candidate.bundle
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report discovery and import
+        if: always()
+        shell: bash
+        env:
+          STATE: ${{ steps.release.outputs.state }}
+          TAG: ${{ steps.release.outputs.tag }}
+          UPSTREAM: ${{ steps.release.outputs.upstream }}
+          SHA: ${{ steps.bundle.outputs.sha }}
+          FAILED: ${{ job.status == 'failure' }}
+          CONFLICT: ${{ steps.bundle.outputs.conflict }}
+        run: |
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          url="https://github.com/aliasmode/aliasmode/releases"
+          if [[ -n "$TAG" ]]; then url="$url/tag/$TAG"; fi
+          if [[ "$FAILED" == true ]]; then
+            STATE=error
+            if [[ "$CONFLICT" == true ]]; then STATE=conflict; fi
+            echo "::error title=Upstream $STATE::$url - $run"
+          fi
+          echo "## Upstream $STATE" >> "$GITHUB_STEP_SUMMARY"
+          echo "[${TAG:-Releases}]($url) $UPSTREAM - [main $GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) - [run]($run)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Test source: ${SHA:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+  candidate:
+    needs: import
+    if: needs.import.result == 'success' && needs.import.outputs.sha != ''
+    runs-on: windows-2022
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      ALIASMODE_FORK_CHANNEL: test-local
+      EXPECTED_SHA: ${{ needs.import.outputs.sha }}
+      TAG: ${{ needs.import.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: checks
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.import.outputs.artifact }}
+          path: ${{ runner.temp }}/import
+      - name: Verify the exact bundle and materialize untrusted source
+        env:
+          UPSTREAM_SHA: ${{ needs.import.outputs.upstream }}
+          IMPORT_STATE: ${{ needs.import.outputs.state }}
+          BUNDLE_SHA256: ${{ needs.import.outputs.digest }}
+        run: node checks/scripts/upstream-bundle.mjs "$env:RUNNER_TEMP/import/candidate.bundle"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+          components: rustfmt
+      - name: Check and build Windows Slim from the verified source
+        working-directory: source
+        shell: pwsh
+        run: ../checks/scripts/upstream-windows.ps1 -Mode isolated
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-test-logs-${{ needs.import.outputs.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bun-tests.log
+            ${{ runner.temp }}/bun-tests.xml
+            ${{ runner.temp }}/rust-tests.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload test-only Windows Slim ZIP
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: source/dist/upstream-slim-test-${{ needs.import.outputs.sha }}.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report build failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $release = "https://github.com/aliasmode/aliasmode/releases/tag/$env:TAG"
+          Write-Host "::error title=Slim test failed::$release - $run"
+          "## Slim failed", "[$env:TAG]($release) - $env:EXPECTED_SHA - [run]($run)" | Add-Content $env:GITHUB_STEP_SUMMARY

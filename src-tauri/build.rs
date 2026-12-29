@@ -7,8 +7,12 @@ fn main() {
     let source = manifest.join("generated/browser.json");
     println!("cargo:rerun-if-changed={}", source.display());
 
-    let metadata = fs::read_to_string(&source)
-        .expect("generated browser metadata is missing; run `bun run desktop:prepare` first");
+    let metadata = if env::var_os("CARGO_FEATURE_MANAGED_PORTABLE_SLIM").is_some() {
+        include_str!("../portable/slim-browser.json").to_owned()
+    } else {
+        fs::read_to_string(&source)
+            .expect("generated browser metadata is missing; run `bun run desktop:prepare` first")
+    };
     let parsed: serde_json::Value =
         serde_json::from_str(&metadata).expect("valid generated browser metadata");
     // Build scripts run on the host, so the target comes from Cargo's environment.

@@ -1,3 +1,5 @@
+import { portableResult } from "./portable-update.ts";
+
 export type DesktopUpdateFailureReason =
   | "browserCleanup"
   | "installerLaunch"
@@ -5,6 +7,7 @@ export type DesktopUpdateFailureReason =
   | "startupMismatch";
 
 export type DesktopUpdateResult =
+  | { state: "portable"; id: string | null; kind: "apply" | "rollback"; result: "committed" | "restored"; reason: string | null }
   | { state: "succeeded"; fromVersion: string; version: string }
   | { state: "installedRelaunchUnconfirmed"; version: string }
   | {
@@ -37,6 +40,12 @@ export function parseDesktopUpdateResult(value: unknown): DesktopUpdateResult | 
     throw new Error("AliasMode returned an invalid update result.");
   }
   const result = value as Record<string, unknown>;
+  if (result.state === "portable" && (result.kind === "apply" || result.kind === "rollback") &&
+    (result.result === "committed" || result.result === "restored")) {
+    return { state: "portable", id: typeof result.id === "string" && /^[0-9a-f]{32}$/.test(result.id) ? result.id : null,
+      kind: result.kind, result: result.result,
+      reason: typeof result.reason === "string" ? result.reason : null };
+  }
   if (
     result.state === "succeeded" &&
     isVersion(result.fromVersion) &&
@@ -74,6 +83,34 @@ const MAC = typeof navigator !== "undefined" && /Macintosh/.test(navigator.userA
 
 /** Cookie with the last version whose successful update was shown. */
 export const UPDATE_SUCCESS_SHOWN_KEY = "aliasmode.update-success-shown";
+export const UPDATE_RESULT_SHOWN_KEY = "aliasmode.update-result-shown";
+
+export function updateResultAlreadyShown(result: DesktopUpdateResult | null, shownId: string | null): boolean {
+  return result?.state === "portable" && shownId === updateResultId(result);
+}
+
+export function updateResultId(result: DesktopUpdateResult): string | null {
+  return result.state === "portable" ? result.id ?? "legacy" : null;
+}
+
+// Read the previous cookie before marking this launch. Restorations still need
+// explicit dismissal. Installer errors have no attempt ID and may recur.
+export function updateBannerDismissedAtStartup(
+  result: DesktopUpdateResult | null,
+  read: (key: string) => string | null,
+  write: (key: string, value: string) => void,
+): boolean {
+  if (result?.state === "succeeded") {
+    const shown = updateSuccessAlreadyShown(result, read(UPDATE_SUCCESS_SHOWN_KEY));
+    if (!shown) write(UPDATE_SUCCESS_SHOWN_KEY, result.version);
+    return shown;
+  }
+  const shown = updateResultAlreadyShown(result, read(UPDATE_RESULT_SHOWN_KEY));
+  if (!shown && result?.state === "portable" && result.result === "committed" && result.id) {
+    write(UPDATE_RESULT_SHOWN_KEY, result.id);
+  }
+  return shown;
+}
 
 /**
  * The shell returns the last update result at every start. A success shows once per version:
@@ -84,6 +121,7 @@ export function updateSuccessAlreadyShown(result: DesktopUpdateResult | null, sh
 }
 
 export function describeDesktopUpdateResult(result: DesktopUpdateResult, t: (key: string, values?: Record<string, string>) => string): DesktopUpdateResultSummary {
+  if (result.state === "portable") return portableResult(result, t);
   if (result.state === "succeeded") {
     return {
       tone: "success",

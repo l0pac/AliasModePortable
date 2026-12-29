@@ -1,0 +1,128 @@
+name: Portable Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional upstream version tag for a merge preflight only
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the merge without running upstream code
+        shell: pwsh
+        env:
+          UPSTREAM_TAG: ${{ inputs.tag }}
+        run: ./scripts/check-portable-upstream.ps1 -Tag $env:UPSTREAM_TAG
+
+  relocation:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.21
+      - name: Install and verify official baseline Bun
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setupBun = (Get-Command bun -ErrorAction Stop).Source
+          $setupVersion = (& $setupBun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $setupVersion -cne "1.2.21") { throw "setup Bun is not 1.2.21" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline.zip"
+          $root = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline"
+          curl.exe -fsSL --max-time 300 "https://github.com/oven-sh/bun/releases/download/bun-v1.2.21/bun-windows-x64-baseline.zip" -o $zip
+          if ($LASTEXITCODE -ne 0) { throw "official baseline Bun download failed" }
+          $expectedSha = "23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be"
+          $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -cne $expectedSha) { throw "official baseline Bun archive SHA-256 mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $candidates = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter "bun.exe")
+          if ($candidates.Count -ne 1) { throw "official baseline Bun archive must contain exactly one bun.exe" }
+          $baselineBun = $candidates[0].FullName
+          $baselineVersion = (& $baselineBun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $baselineVersion -cne "1.2.21") { throw "official baseline Bun version is incorrect" }
+          $baselineDirectory = Split-Path -Parent $baselineBun
+          "$baselineDirectory" | Add-Content $env:GITHUB_PATH
+          "ALIASMODE_BUN_BASELINE_PATH=$baselineBun" | Add-Content $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+          components: rustfmt
+      - name: Confirm baseline Bun is active
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
+          $version = (& $bun --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -cne "1.2.21") { throw "active Bun is not 1.2.21" }
+      - run: bun install --frozen-lockfile
+      - name: Confirm the exact PR event tree after install
+        run: node scripts/verify-tracked.mjs $env:GITHUB_SHA
+      - run: bun run typecheck
+      - name: Exercise process crashes and recovery on Windows
+        run: bun test ./portable/recovery/windows.integration.ts
+      - run: bun test portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
+      - name: Verify native and fallback Windows process scans
+        shell: pwsh
+        run: |
+          bun test ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$env:RUNNER_TEMP\scan.xml"
+          if ($LASTEXITCODE) { throw 'Windows scan tests failed' }
+          ./scripts/check-windows-tests.ps1 -Report "$env:RUNNER_TEMP\scan.xml" -Mode scans
+      - name: Confirm tests preserved the exact PR event tree
+        run: node scripts/verify-tracked.mjs $env:GITHUB_SHA
+      - name: Fetch pinned Firefox archive
+        shell: pwsh
+        run: |
+          $name = 'aliasmode-159.0-beta.43-win.x86_64.zip'
+          $file = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/$name" -o $file
+          if ($LASTEXITCODE) { throw 'Firefox download failed' }
+          "ALIASMODE_FIREFOX_ARCHIVE=$file" | Add-Content $env:GITHUB_ENV
+      - run: bun run portable:build --debug
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features portable
+      - run: pwsh -NoProfile -File scripts/test-portable.ps1
+      - name: Confirm the original portable check preserved tracked files
+        run: node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
+      - name: Build and verify the Slim managed PR package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "pr-slim-$($env:GITHUB_SHA.Substring(0,12))"
+          bun run portable:build --managed --slim --debug --record-tree --output-name $name
+          if ($LASTEXITCODE) { throw 'Slim managed build failed' }
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
+          if ($LASTEXITCODE) { throw 'Slim build changed tracked files' }
+          bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim
+          if ($LASTEXITCODE) { throw 'Slim package verification and extraction failed' }
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Slim package changed the exact PR event tree' }
+          pwsh -NoProfile -File scripts/test-portable.ps1 -Managed -Package "dist\$name.unpacked" -Slim
+          if ($LASTEXITCODE) { throw 'Slim managed portable verification failed' }
+          node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
+          if ($LASTEXITCODE) { throw 'Slim portable verification changed tracked files' }

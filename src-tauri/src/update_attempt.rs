@@ -1,8 +1,15 @@
 use serde::{Deserialize, Serialize};
+#[cfg(any(
+    all(target_os = "linux", feature = "portable"),
+    not(feature = "portable")
+))]
+use std::fs::File;
+#[cfg(not(feature = "portable"))]
+use std::io::Read;
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -145,12 +152,14 @@ fn normal_windows_path(path: &Path) -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(not(feature = "portable"), test))]
 pub enum RelaunchArgument {
     Missing,
     Valid(String),
     Invalid,
 }
 
+#[cfg(any(not(feature = "portable"), test))]
 pub fn parse_relaunch_argument<I, S>(arguments: I) -> RelaunchArgument
 where
     I: IntoIterator<Item = S>,
@@ -472,6 +481,7 @@ pub fn record_failure(
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(any(not(feature = "portable"), test))]
 struct ReconciliationEvidence {
     marker_matches: bool,
     registration_matches: bool,
@@ -479,6 +489,7 @@ struct ReconciliationEvidence {
     relaunch_matches: bool,
 }
 
+#[cfg(any(not(feature = "portable"), test))]
 fn apply_reconciliation(attempt: &mut StoredUpdateAttempt, evidence: ReconciliationEvidence) {
     if evidence.marker_matches
         && evidence.registration_matches
@@ -505,6 +516,7 @@ fn apply_reconciliation(attempt: &mut StoredUpdateAttempt, evidence: Reconciliat
     }
 }
 
+#[cfg(not(feature = "portable"))]
 pub fn reconcile_after_startup(
     data_dir: &Path,
     relaunch: &RelaunchArgument,
@@ -568,6 +580,7 @@ pub fn reconcile_after_startup(
     Ok(())
 }
 
+#[cfg(not(feature = "portable"))]
 fn read_marker(attempt: &StoredUpdateAttempt) -> Result<String, UpdateAttemptError> {
     let mut value = String::new();
     File::open(marker_path(attempt))
@@ -580,6 +593,7 @@ fn read_marker(attempt: &StoredUpdateAttempt) -> Result<String, UpdateAttemptErr
     Ok(value.to_owned())
 }
 
+#[cfg(not(feature = "portable"))]
 fn marker_path(attempt: &StoredUpdateAttempt) -> PathBuf {
     attempt
         .expected_root
