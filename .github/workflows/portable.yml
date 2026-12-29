@@ -118,7 +118,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Slim package verification and extraction failed' }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA
           if ($LASTEXITCODE) { throw 'Slim package changed the exact PR event tree' }
-          pwsh -NoProfile -File scripts/test-portable.ps1 -Managed -Package "dist\$name.unpacked"
+          pwsh -NoProfile -File scripts/test-portable.ps1 -Managed -Package "dist\$name.unpacked" -Slim
           if ($LASTEXITCODE) { throw 'Slim managed portable verification failed' }
           node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
           if ($LASTEXITCODE) { throw 'Slim portable verification changed tracked files' }

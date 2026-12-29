@@ -25,7 +25,7 @@ const locks = ["access.lock", "gate.lock", "session.lock"];
 
 export function checkPackage(root: string, sha: string, slim = false) {
   host.physicalPath(root, true);
-  exact(root, [...launchers, ...locks, marker, "current.json", "journal.json", "sets", "LICENSE", "NOTICE", "firefox-data", "web"]);
+  exact(root, [...launchers, ...(slim ? ["slim"] : []), ...locks, marker, "current.json", "journal.json", "sets", "LICENSE", "NOTICE", "firefox-data", "web"]);
   exact(join(root, "firefox-data"), ["LICENSE"]);
   exact(join(root, "web"), ["fonts"]);
   exact(join(root, "web/fonts"), ["Inter-LICENSE.txt"]);
@@ -44,8 +44,24 @@ export function checkPackage(root: string, sha: string, slim = false) {
   exact(app, ["aliasmode.exe", "aliasmode-mcp.exe", "aliasmode-sidecar.exe", "fork-release.json", "playwright", ...(slim ? [] : ["firefox"])]);
   // Playwright ships protocol drivers named chromium/firefox; reject engine payloads,
   // not those source files. The exact app root above also forbids engine directories.
-  if (slim && inventory(app).some(entry => /(?:^|\/)(?:chrome|firefox)\.exe$|(?:^|\/)(?:xul\.dll|omni\.ja|chrome_elf\.dll)$/i.test(entry.path))) {
+  const entries = inventory(app);
+  if (slim && entries.some(entry => /(?:^|\/)(?:chrome|firefox)\.exe$|(?:^|\/)(?:xul\.dll|omni\.ja|chrome_elf\.dll)$/i.test(entry.path))) {
     throw new Error("Slim package contains a browser engine");
+  }
+  if (slim) {
+    exact(join(root, "slim"), ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
+      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"]);
+    if (!host.plain(join(root, "slim/AliasModeUpdate.js"), false) ||
+        !host.plain(join(app, "playwright/agent/sidecar.js"), false) ||
+        host.exists(join(app, "playwright/node")) ||
+        entries.some(entry => /(?:^|\/)(?:bun|node|bunx)\.exe$/i.test(entry.path))) {
+      throw new Error("Unexpected Slim runtime layout");
+    }
+    // A Bun standalone image alone exceeds this limit. Only the small
+    // Cargo-built helpers and their separate JS bundles are allowed here.
+    for (const helper of [join(root, "AliasModeUpdate.exe"), join(app, "aliasmode-sidecar.exe")]) {
+      if (host.plain(helper, false) >= 32 * 1024 * 1024) throw new Error("Oversized Slim helper");
+    }
   }
   const release = host.readSmallFile(join(app, "fork-release.json"), 4096);
   const identity = parseForkReleaseIdentity(release);
@@ -53,12 +69,12 @@ export function checkPackage(root: string, sha: string, slim = false) {
       host.readSmallFile(join(pair, originFile), 1024).toString() !== bootstrapOrigin(release)) {
     throw new Error("Expected fresh test-local package at " + sha);
   }
-  for (const entry of inventory(app)) {
+  for (const entry of entries) {
     if (!entry.dir) validateRelativeAppPath(entry.path);
   }
   checkNotices(app, slim);
   for (const file of [
-    ...REQUIRED_APP_FILES.filter(file => !slim || !file.startsWith("firefox/")),
+    ...REQUIRED_APP_FILES.filter(file => !slim || (!file.startsWith("firefox/") && file !== "playwright/node/node.exe")),
     ...(slim ? [] : ["firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja"]),
     ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",
       "playwright-runner.mjs", "runtime-client.mjs"].map(name => "playwright/agent/" + name),
@@ -73,7 +89,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
     inspectPeFileOnDisk(path, { isDll: false, subsystem: file === "AliasModePortable.exe" ? 2 : 3 });
   }
   for (const [file, requirement] of REQUIRED_NATIVE_BINARIES) {
-    if (slim && file.startsWith("firefox/")) continue;
+    if (slim && (file.startsWith("firefox/") || file === "playwright/node/node.exe")) continue;
     inspectPeFileOnDisk(join(app, file), requirement, identity.appVersion);
   }
 }

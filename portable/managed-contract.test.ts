@@ -32,6 +32,18 @@ function fixture() {
   return { root, pair, app, key, write, check };
 }
 
+test("Slim admits the bundled script without a browser or Node in the set; full still requires both", () => {
+  const { root, app, check } = fixture();
+  for (const dir of ["firefox", "playwright/node"]) rmSync(join(app, dir), { recursive: true });
+  const slim = () => select(root, app, (file, dir = false) => plain(file, dir), true);
+  expect(slim).toThrow();
+  writeFileSync(join(app, "playwright/agent/sidecar.js"), "script");
+  expect(slim().app).toBe(app);
+  expect(check).toThrow();
+  rmSync(join(app, "playwright/agent/managed-host.node"));
+  expect(slim).toThrow();
+});
+
 test("only the exact relative pointer and idle journal are admissible", () => {
   const { root, pair, app, key, write, check } = fixture();
   expect(check()).toEqual({ root, pair, app, data: join(pair, "data") });

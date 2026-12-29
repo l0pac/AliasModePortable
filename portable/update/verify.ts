@@ -219,7 +219,11 @@ export function inspectManagedPair(root: string, activeKey: string, trust?: Vali
   host.plain(app, true);
   host.plain(data, true);
 
-  for (const subDir of ["playwright", "playwright/node", "playwright/agent"]) {
+  // Protocol 2 signed updates still carry the full runtime. A Slim
+  // bootstrap pair must never opt into that layout via a missing script.
+  const signedOrigin = slimBuild && trust ? readOrigin(pair, host, trust) : undefined;
+  if (signedOrigin) slimBuild = false;
+  for (const subDir of ["playwright", ...(slimBuild ? [] : ["playwright/node"]), "playwright/agent"]) {
     host.plain(join(app, subDir), true);
   }
   if (!slimBuild) host.plain(join(app, "firefox"), true);
@@ -227,7 +231,7 @@ export function inspectManagedPair(root: string, activeKey: string, trust?: Vali
     "aliasmode.exe",
     "aliasmode-mcp.exe",
     "aliasmode-sidecar.exe",
-    "playwright/node/node.exe",
+    slimBuild ? "playwright/agent/sidecar.js" : "playwright/node/node.exe",
     "playwright/agent/mcp-host.mjs",
     "playwright/agent/managed-host.mjs",
     "playwright/agent/managed-host.node",
@@ -279,7 +283,7 @@ export function inspectManagedPair(root: string, activeKey: string, trust?: Vali
   const revokedReleaseIds = new Set<string>();
 
   const persistedStatePath = join(root, REVOCATION_STATE_FILE);
-  const origin = readOrigin(pair, host, trust);
+  const origin = signedOrigin === undefined ? readOrigin(pair, host, trust) : signedOrigin;
   if (origin || host.exists(join(root, "undo.json"))) {
     requireUpdate(host.exists(persistedStatePath), "INVALID_INSTALLED_ROOT", "Missing revocation state");
   }

@@ -5,6 +5,8 @@ mod credentials;
 mod data_dir;
 #[cfg(feature = "managed-portable")]
 pub mod managed;
+#[cfg(feature = "managed-portable-slim")]
+pub mod slim;
 #[cfg_attr(feature = "managed-portable", path = "portable_releases.rs")]
 mod releases;
 mod runtime_descriptor;
@@ -756,6 +758,9 @@ pub fn run() {
                 .join("node_modules")
                 .join("playwright-core")
                 .join("package.json");
+            #[cfg(feature = "managed-portable-slim")]
+            let node_executable = data_dir::desktop_runtime()?.bun.with_file_name("node.exe");
+            #[cfg(not(feature = "managed-portable-slim"))]
             let node_executable = playwright_runtime.join("node").join(if cfg!(windows) {
                 "node.exe"
             } else {

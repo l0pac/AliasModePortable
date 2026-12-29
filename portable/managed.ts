@@ -5,6 +5,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:f
 import { dirname, join, parse, toNamespacedPath } from "node:path";
 import { marker, physicalPath, plain } from "./layout.ts";
 import { journal, launchContext, pointer, select, type Managed } from "./managed-contract.ts";
+import { slimPortableBuild } from "../paths.ts";
 import manifest from "./managed-marker.json";
 
 const wide = (name: string) => Buffer.from(name + "\0", "utf16le");
@@ -60,15 +61,28 @@ export function admit(importing: boolean): Managed {
     throw new Error("Local or removable NTFS drive required");
   }
   const exe = physicalPath(image, false, rejectReparse);
-  const root = dirname(dirname(dirname(dirname(exe))));
+  const script = slimPortableBuild ? physicalPath(process.argv[1]!, false, rejectReparse) : undefined;
+  const app = script ? dirname(dirname(dirname(script))) : dirname(exe);
+  const root = dirname(dirname(dirname(app)));
+  if (script) {
+    const privateProbe = parse(root).base === "update-work" &&
+      ["import.block", "update.block"].some(name => {
+        try { checked(join(dirname(root), name)); return true; } catch { return false; }
+      });
+    if (script !== join(app, "playwright/agent/sidecar.js") ||
+        exe !== join(privateProbe ? dirname(root) : root, "runtime/bun.exe")) {
+      throw new Error("Wrong Slim sidecar runtime");
+    }
+    checked(join(dirname(exe), "node.exe"));
+  }
   const release = lock(root, "gate.lock");
   try {
     lock(root, "session.lock");
-    const result = select(root, dirname(exe), checked);
-    if (exe !== physicalPath(join(result.app, "aliasmode-sidecar.exe"), false, rejectReparse)) {
+    const result = select(root, app, checked);
+    if (!script && exe !== physicalPath(join(result.app, "aliasmode-sidecar.exe"), false, rejectReparse)) {
       throw new Error("Misplaced sidecar");
     }
-    launchContext(result, true);
+    launchContext(result, !slimPortableBuild);
     lock(root, "access.lock", importing);
     checked(result.data, true);
     return result;

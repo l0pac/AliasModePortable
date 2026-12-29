@@ -20,7 +20,7 @@ import type { CloudBrowserLifecycle } from "./cloud-browser.ts";
 import { helperEnvironment, type McpTunnelLifecycle } from "./mcp-tunnel.ts";
 import type { PendingSyncRuntime } from "./pending-sync.ts";
 // Portable fork: keep the installed copy's automation endpoint separate.
-import { defaultAutomationPort, type StatePaths } from "./paths.ts";
+import { defaultAutomationPort, type StatePaths, slimPortableBuild } from "./paths.ts";
 import type { StorageRuntimeContext } from "./storage-location.ts";
 import {
   handleRequest,
@@ -333,7 +333,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     scope: () => runtimeMode === "cloud" ? opts.cloudConnection?.accountId() : "local",
     openTools: packaged
       ? (filesDir) => new McpHelperSession(() => spawnMcpHelper(
-        join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp"),
+        join(dirname(process.execPath), slimPortableBuild ? ".." : ".", process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp"),
         helperEnvironment(),
         filesDir,
       ))
@@ -389,7 +389,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
     // Development mode watches the app folder for hot reload. On Windows that
     // watcher leaks kernel memory on every database write until the host stalls.
     development: false,
-    routes: { "/": index, "/tray-panel": trayPanel },
+    routes: slimPortableBuild ? index as unknown as Record<string, Response> : { "/": index, "/tray-panel": trayPanel },
     websocket: {
       maxPayloadLength: AGENT_CONTROL_MAX_MESSAGE_BYTES,
       message(socket, message) {

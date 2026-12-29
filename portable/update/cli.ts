@@ -11,11 +11,23 @@ import { importPendingAt, inspectIdleTemps, managedImport, pendingImportStatus, 
 import { refusal } from "../import-source.ts";
 import { advanceRevocationFloor, inspectInstalledManagedRoot, verifyUpdatePackageAndAdvanceRevocationFloor } from "./verify.ts";
 import { windowsHostFs } from "./windows.ts";
+import { launchContext } from "../managed-contract.ts";
+import { treeHash } from "./tree.ts";
+import { slimPortableBuild } from "../../paths.ts";
 
 const UPDATER_EXE_NAME = "AliasModeUpdate.exe";
 
 function resolveOwnManagedRoot(): string {
   const exe = windowsHostFs.executablePath();
+  if (slimPortableBuild) {
+    const root = dirname(dirname(exe));
+    const helper = join(root, UPDATER_EXE_NAME);
+    requireUpdate(exe === join(root, "runtime/bun.exe") &&
+      windowsHostFs.physicalPath(process.argv[1]!, false) === join(root, "slim/AliasModeUpdate.js") &&
+      windowsHostFs.physicalPath(helper, false) === helper,
+      "INVALID_INSTALLED_ROOT", "Wrong Slim updater");
+    return root;
+  }
   requireUpdate(
     basename(exe).toLowerCase() === UPDATER_EXE_NAME.toLowerCase(),
     "INVALID_INSTALLED_ROOT",
@@ -210,6 +222,15 @@ function printStatus(rootPath: string, trust: ReturnType<typeof importTrust>) {
 
 export function runUpdaterCli(argv = process.argv.slice(2)): void {
   const [command, ...rest] = argv;
+  if (slimPortableBuild && command === "__verify-full-set" && !rest.length) {
+    // The stable native launcher already holds gate and session. Only a
+    // previously authenticated full update may use the protocol 2 sidecar.
+    const installed = inspectInstalledManagedRoot(resolveOwnManagedRoot(), embeddedTrust());
+    launchContext(installed, false);
+    requireUpdate(installed.origin, "INVALID_INSTALLED_ROOT", "Signed full set required");
+    treeHash(installed.app, installed.origin.manifest);
+    return;
+  }
   if (command === "apply" || command === "check") {
     runCheck(rest, command === "apply");
   } else if (command === "recover") {

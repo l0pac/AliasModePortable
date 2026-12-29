@@ -1,3 +1,4 @@
+import { slimPortableBuild } from "./paths.ts";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -130,7 +131,7 @@ export function resolvePlaywrightRuntime(
     return {
       kind: "packaged",
       root: packagedRoot,
-      nodeExecutable: join(packagedRoot, "node", process.platform === "win32" ? "node.exe" : "node"),
+      nodeExecutable: slimPortableBuild ? join(dirname(process.execPath), "node.exe") : join(packagedRoot, "node", process.platform === "win32" ? "node.exe" : "node"),
       workerPath: join(packagedRoot, "worker.mjs"),
     };
   }

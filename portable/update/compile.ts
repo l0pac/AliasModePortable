@@ -38,7 +38,6 @@ export async function compileUpdater(
     target?: string;
     trustFilePath?: string;
     trustJson?: string;
-    slim?: boolean;
   } = {},
 ): Promise<void> {
   const embeddedJson = canonicalBuildTrustJson(options.trustFilePath, options.trustJson);
@@ -51,11 +50,6 @@ export async function compileUpdater(
       `--target=${target}`,
       "--define=ALIASMODE_UPDATE_COMPILED=true",
       `--define=ALIASMODE_UPDATE_TRUST_JSON=${JSON.stringify(embeddedJson)}`,
-      ...(options.slim ? [
-        "--define=ALIASMODE_PORTABLE_BUILD=true",
-        "--define=ALIASMODE_MANAGED_BUILD=true",
-        "--define=ALIASMODE_PORTABLE_SLIM=true",
-      ] : []),
       "portable/update/cli.ts",
       "--outfile",
       output,

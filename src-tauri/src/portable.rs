@@ -106,6 +106,19 @@ pub fn from_exe() -> Result<PathBuf, String> {
 
 #[cfg(feature = "managed-portable")]
 pub fn from_exe() -> Result<PathBuf, String> {
+    session().map(|session| session.data.clone())
+}
+
+#[cfg(feature = "managed-portable-slim")]
+pub fn desktop_runtime() -> Result<&'static crate::slim::Runtime, String> {
+    session()?
+        .runtime
+        .as_ref()
+        .ok_or_else(|| "Missing desktop runtime".into())
+}
+
+#[cfg(feature = "managed-portable")]
+fn session() -> Result<&'static crate::managed::Session, String> {
     // Admission happens once, before Tauri. Shutdown and credential cleanup
     // must keep using this snapshot even when new launches are prohibited.
     static SESSION: std::sync::OnceLock<Result<crate::managed::Session, String>> =
@@ -121,7 +134,6 @@ pub fn from_exe() -> Result<PathBuf, String> {
             Ok(session)
         })
         .as_ref()
-        .map(|session| session.data.clone())
         .map_err(Clone::clone)
 }
 

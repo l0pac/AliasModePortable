@@ -80,6 +80,24 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     const result = pack();
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(treeHash(root + ".unpacked")).toBe(digest);
+    mkdirSync(join(root, "slim"));
+    for (const name of ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
+      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"]) {
+      writeFileSync(join(root, "slim", name), "fixture");
+    }
+    writeFileSync(join(appDir, "playwright/agent/sidecar.js"), "fixture");
+    rmSync(join(appDir, "firefox"), { recursive: true });
+    const checkSlim = () => checkPackage(root, TEST_GIT_SHA, true);
+    expect(checkSlim).toThrow("Unexpected Slim runtime layout");
+    rmSync(join(appDir, "playwright/node"), { recursive: true });
+    checkSlim();
+    for (const name of ["bun.exe", "Node.exe", "firefox.exe"]) {
+      const file = join(appDir, "playwright/agent", name);
+      writeFileSync(file, syntheticPeX64({}));
+      expect(checkSlim).toThrow();
+      unlinkSync(file);
+    }
+    expect(check).toThrow();
     expect(pack().stderr.toString()).toContain("Use a new output name");
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30000);

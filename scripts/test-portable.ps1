@@ -1,6 +1,6 @@
 # Run in a separate pwsh process. All test writes go into a new synthetic installation.
 [CmdletBinding()]
-param([string]$Package = "dist\AliasModePortable-debug", [switch]$Managed)
+param([string]$Package = "dist\AliasModePortable-debug", [switch]$Managed, [switch]$Slim)
 
 $ErrorActionPreference = 'Stop'
 $packagePath = (Resolve-Path -LiteralPath $Package).Path
@@ -17,12 +17,21 @@ $leaf = "portable-test-" + [guid]::NewGuid().ToString('N')
 $base = Join-Path $physical $leaf
 $launchBase = Join-Path $scratch $leaf
 $logs = if ($env:BB_THREAD_STORAGE) { $env:BB_THREAD_STORAGE } else { $base }
+if ($Slim -and !$Managed) { throw 'Slim requires Managed' }
 $pair = ''
 if ($Managed) {
   $pair = (Get-Content "$packagePath\current.json" -Raw | ConvertFrom-Json).pair
   if ($pair -cnotmatch '^sets/[a-f0-9]{32}$') { throw 'Invalid build pointer' }
   $pair = $pair.Replace('/','\')
   if (Get-ChildItem "$packagePath\$pair\data" -Force) { throw 'Expected an empty build' }
+}
+function Get-NodeImage([string]$root,[string]$active) {
+  if ($Slim) { return "$root\runtime\node.exe" }
+  return "$active\app\playwright\node\node.exe"
+}
+function Get-SidecarImage([string]$root,[string]$active) {
+  if ($Slim) { return "$root\runtime\bun.exe" }
+  return "$active\app\aliasmode-sidecar.exe"
 }
 function Get-TestPair([string]$root) {
   if ($Managed) { return Join-Path $root $pair }
@@ -52,6 +61,64 @@ robocopy $packagePath $out /E /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -gt 7) { throw 'Cannot copy package' }
 $active = Get-TestPair $out
 $sidecar = if ($Managed) { Join-Path $out.ToLowerInvariant() 'ALIASMODE-CLI.EXE' } else { "$out\app\aliasmode-sidecar.exe" }
+if ($Slim) {
+  if (Test-Path "$out\runtime") { throw 'Preinstalled runtime in Slim package' }
+  # Hide the build tools from every app process, including MCP discovery.
+  $fixtureBun = (Get-Command bun.exe).Source
+  $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+  $env:ALIASMODE_RUNTIME_OFFLINE = '1'
+  & "$out\AliasModeUpdate.exe" status 2>$null
+  if (!$LASTEXITCODE -or (Test-Path "$out\runtime")) { throw 'Unexpected offline bootstrap' }
+  $env:ALIASMODE_RUNTIME_OFFLINE = $null
+  $status = & "$out\AliasModeUpdate.exe" status
+  if ($LASTEXITCODE -or !($status | ConvertFrom-Json).ok) { throw 'Cold Slim bootstrap failed' }
+  $env:ALIASMODE_RUNTIME_OFFLINE = '1'
+  foreach ($item in @{
+      'bun.exe' = '3317ecb8c97997ad4e3e48faf133a2bc58feab9fb7c73d7551c7a2cfefa0934a'
+      'node.exe' = '0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4'
+    }.GetEnumerator()) {
+    $file = Join-Path "$out\runtime" $item.Key
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $item.Value) { throw 'Runtime pin mismatch' }
+    $size = (Get-Item $file).Length
+    $writer = [IO.File]::Open($file,'Append','Write','None')
+    try { $writer.WriteByte(0) } finally { $writer.Dispose() }
+    & $sidecar list 2>$null
+    if (!$LASTEXITCODE) { throw 'CLI accepted corrupt runtime' }
+    & "$out\AliasModeUpdate.exe" status 2>$null
+    if (!$LASTEXITCODE) { throw 'Updater accepted corrupt runtime' }
+    $writer = [IO.File]::Open($file,'Open','Write','None')
+    try { $writer.SetLength($size) } finally { $writer.Dispose() }
+    $alias = Join-Path $base 'linked.exe'
+    New-Item -ItemType HardLink -Path $alias -Target $file | Out-Null
+    try {
+      & "$out\aliasmode-mcp.exe" version 2>$null
+      if (!$LASTEXITCODE) { throw 'MCP accepted linked runtime' }
+    } finally { [IO.File]::Delete($alias) }
+  }
+  foreach ($target in "$out\slim\AliasModeUpdate.js","$active\app\playwright\agent\sidecar.js") {
+    $original = [IO.File]::ReadAllBytes($target)
+    try {
+      [IO.File]::AppendAllText($target, ' ')
+      if ($target -like '*AliasModeUpdate.js') { & "$out\AliasModeUpdate.exe" status 2>$null }
+      else { & "$out\aliasmode-mcp.exe" version 2>$null }
+      if (!$LASTEXITCODE) { throw 'Modified JS accepted' }
+    } finally { [IO.File]::WriteAllBytes($target, $original) }
+  }
+  & "$out\aliasmode-mcp.exe" version
+  if ($LASTEXITCODE) { throw 'Offline version check failed' }
+  $cache = "$out\runtime"
+  $saved = "$base\saved-cache"
+  [IO.Directory]::Move($cache, $saved)
+  try {
+    New-Item -ItemType Junction -Path $cache -Target $saved | Out-Null
+    try {
+      & $sidecar list 2>$null
+      if (!$LASTEXITCODE) { throw 'CLI followed redirected runtime cache' }
+    } finally { [IO.Directory]::Delete($cache) }
+  } finally { [IO.Directory]::Move($saved, $cache) }
+  if (Get-ChildItem "$active\data" -Force) { throw 'Runtime preparation initialized data' }
+  'PASS - verified first download, offline refusal, corrupt and linked images denied, data empty'
+}
 if (!$Managed) { New-Item -ItemType Directory -Path "$active\data" | Out-Null }
 $pointer | ConvertTo-Json | Set-Content -LiteralPath "$active\data\storage-location.json" -Encoding utf8NoBOM
 $pointerHash = (Get-FileHash -LiteralPath "$active\data\storage-location.json").Hash
@@ -69,6 +136,19 @@ function Test-PortableStorage([string]$root, $descriptor) {
     throw 'Unexpected dashboard listener'
   }
   $origin = "http://127.0.0.1:$port"
+  if ($Slim) {
+    foreach ($page in '/', '/tray-panel') {
+      $html = (Invoke-WebRequest -UseBasicParsing -Uri "$origin$page" -NoProxy -MaximumRedirection 0 -TimeoutSec 10).Content
+      $assets = [regex]::Matches($html, '(?:src|href)="\./([a-z0-9._-]+\.(?:js|css))"')
+      if ($assets.Count -lt 2) { throw "Missing dashboard resources for $page" }
+      foreach ($asset in $assets) {
+        $resource = Invoke-WebRequest -UseBasicParsing -Uri "$origin/$($asset.Groups[1].Value)" -NoProxy -MaximumRedirection 0 -TimeoutSec 10
+        if ($resource.RawContentLength -lt 100 -or [string]$resource.Headers.'Content-Type' -notmatch 'javascript|css') {
+          throw 'Missing dashboard JS or CSS'
+        }
+      }
+    }
+  }
   $api = "$origin/ui/api/storage"
   $info = Invoke-RestMethod -Uri $api -NoProxy -MaximumRedirection 0 -TimeoutSec 15
   if (!$info.ok -or !$info.portable -or $info.defaultDataDir -ne "$root\data" -or
@@ -124,7 +204,7 @@ function Test-ManagedMcp([string]$root,[string]$active,[switch]$DirectNode) {
     if ([BitConverter]::ToUInt16($bytes,$pe+92) -ne 2) { throw 'Expected GUI subsystem' }
   }
   if ($DirectNode) {
-    $start = [Diagnostics.ProcessStartInfo]::new("$active\app\playwright\node\node.exe")
+    $start = [Diagnostics.ProcessStartInfo]::new((Get-NodeImage $root $active))
     # Run only the shipped guard, so eager MCP discovery cannot start a second
     # lock holder and mask a missing handle in Node.
     $start.ArgumentList.Add('--input-type=module')
@@ -175,10 +255,11 @@ function Test-ManagedMcp([string]$root,[string]$active,[switch]$DirectNode) {
       }
     }
     if (!$DirectNode) {
-      $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($server.Id) AND Name = 'aliasmode-sidecar.exe'"
-      if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong MCP sidecar' }
+      $image = Get-SidecarImage $root $active
+      $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($server.Id) AND Name = '$(Split-Path $image -Leaf)'"
+      if ($worker.ExecutablePath -ne $image) { throw 'Wrong MCP sidecar' }
       $node = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($worker.ProcessId) AND Name = 'node.exe'"
-      if ($node.ExecutablePath -ne "$active\app\playwright\node\node.exe") { throw 'Wrong MCP host' }
+      if ($node.ExecutablePath -ne (Get-NodeImage $root $active)) { throw 'Wrong MCP host' }
       $server.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
       $server.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aliasmode_profiles_list","arguments":{}}}')
       $response = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(60)).Result | ConvertFrom-Json
@@ -241,7 +322,7 @@ function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[str
     "PASS - rejected $reason before initialization"
   }
   Assert-Denied 'inactive snapshot' $inactive
-  & "$inactive\app\playwright\node\node.exe" "$inactive\app\playwright\agent\mcp-host.mjs" 2>$null
+  & (Get-NodeImage $root $inactive) "$inactive\app\playwright\agent\mcp-host.mjs" 2>$null
   if ($LASTEXITCODE -ne 1) { throw 'Inactive Node host accepted direct startup' }
   $current = [IO.File]::ReadAllText("$root\current.json")
   $journal = [IO.File]::ReadAllText("$root\journal.json")
@@ -292,7 +373,8 @@ function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[str
   [IO.Directory]::Move($inactive, (Join-Path $base 'inactive-fixture'))
   # Another process mentions this exact source. The root CLI must not
   # accidentally suppress it when excluding its own forwarding command line.
-  $start = [Diagnostics.ProcessStartInfo]::new((Get-Command bun.exe).Source)
+  $fixture = if ($Slim) { $fixtureBun } else { (Get-Command bun.exe).Source }
+  $start = [Diagnostics.ProcessStartInfo]::new($fixture)
   $start.CreateNoWindow = $true
   $start.UseShellExecute = $false
   $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
@@ -340,7 +422,7 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
       $desktop = Get-Process -Id $child.ProcessId
     }
     $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id) AND ProcessId = $([int]$r.sidecarPid)"
-    if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong sidecar child' }
+    if ($worker.ExecutablePath -ne (Get-SidecarImage $root $active)) { throw 'Wrong sidecar child' }
     "Launcher PID $($proc.Id), desktop PID $($desktop.Id), sidecar PID $($worker.ProcessId)"
     if($r.desktopPid -ne $desktop.Id -or $r.readiness -ne 'local'){throw 'wrong desktop'}
     $listener = Get-NetTCPConnection -LocalPort 50401 -State Listen -ErrorAction Stop

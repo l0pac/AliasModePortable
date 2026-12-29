@@ -21,6 +21,7 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain("$args = @('--managed', '--debug', '--record-tree', '--output-name', $name)");
     expect(source).toContain("if ('${{ inputs.slim }}' -ne 'false') { $args += '--slim' }");
     expect(source).toContain('default: true');
+    expect(source).toContain("if ('${{ inputs.slim }}' -eq 'false') {");
     expect(source).toContain("$packageArgs = @($name, $env:GITHUB_SHA)");
     expect(source).toContain('& $bun scripts/package-managed.ts @packageArgs');
     expect(source).toContain('Get-FileHash');
@@ -72,7 +73,7 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('pwsh -NoProfile -File scripts/test-portable.ps1');
     expect(source).toContain('bun run portable:build --managed --slim --debug --record-tree --output-name $name');
     expect(source).toContain('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim');
-    expect(source).toContain('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked"');
+    expect(source).toContain('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked" -Slim');
     expect(source.indexOf('bun scripts/package-managed.ts $name $env:GITHUB_SHA --slim'))
       .toBeLessThan(source.indexOf('scripts/test-portable.ps1 -Managed -Package "dist\\$name.unpacked"'));
     expect(source).toContain('GIT_CONFIG_KEY_0: core.autocrlf');

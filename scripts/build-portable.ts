@@ -1,7 +1,7 @@
 /** Build a clean local test package, never overlay an existing profile. */
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
@@ -28,7 +28,56 @@ function checkCachedInputs() {
   }
 }
 
-async function assemble(destination: string, profile: "debug" | "release", trust: ReturnType<typeof managedBuildTrust>) {
+// Bundle in memory before Cargo. The native programs embed the digests of
+// these exact bytes, including the updater's validated public trust config.
+async function slimBundles(trustJson: string) {
+  const assets = new Map<string, Buffer>();
+  // Bun's standalone HTML loader and virtual filesystem aren't present in
+  // a JS bundle. Keep both dashboards inside the pinned sidecar as responses.
+  const web = await Bun.build({ entrypoints: ["web/index.html", "web/tray-panel.html"], target: "browser" });
+  if (!web.success) throw new AggregateError(web.logs, "Slim dashboard");
+  const routes: string[] = [];
+  for (const file of web.outputs) {
+    const name = basename(file.path);
+    const route = name === "index.html" ? "/" : name === "tray-panel.html" ? "/tray-panel" : "/" + name;
+    const type = name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" :
+      name.endsWith(".html") ? "text/html" : file.type;
+    const encoded = Buffer.from(await file.arrayBuffer()).toString("base64");
+    routes.push(`${JSON.stringify(route)}:new Response(Buffer.from("${encoded}","base64"),{headers:{"Content-Type":${JSON.stringify(type)}}})`);
+  }
+  async function bundle(entry: string, define: Record<string, string>, external: string[] = []) {
+    const result = await Bun.build({
+      entrypoints: [join(repo, entry)], target: "bun", external,
+      plugins: [{ name: "portable-assets", setup(builder) {
+        builder.onResolve({ filter: /\.html$/ }, ({ path }) => ({ namespace: "dashboard", path: path + ".js" }));
+        builder.onLoad({ filter: /.*/, namespace: "dashboard" }, ({ path }) => ({
+          loader: "js", contents: path.endsWith("index.html.js") ? "export default {" + routes.join(",") + "}" : "export default null",
+        }));
+        builder.onLoad({ filter: /\.(zip|db)$/ }, ({ path }) => {
+          const name = basename(path);
+          const bytes = readFileSync(path);
+          if (assets.has(name) && !assets.get(name)!.equals(bytes)) throw new Error("Duplicate asset " + name);
+          assets.set(name, bytes);
+          return { loader: "js", contents: `import {dirname,join} from "node:path";
+            export default join(dirname(process.execPath),"..","slim",${JSON.stringify(name)});` };
+        });
+      } }],
+      define: { ALIASMODE_PORTABLE_BUILD: "true", ALIASMODE_MANAGED_BUILD: "true",
+        ALIASMODE_PORTABLE_SLIM: "true", ...define },
+    });
+    if (!result.success || result.outputs.length !== 1) throw new AggregateError(result.logs, entry);
+    return Buffer.from(await result.outputs[0]!.arrayBuffer());
+  }
+  const side = await bundle("sidecar-entry.ts", { ALIASMODE_COMPILED: "true" },
+    ["playwright-core", "chromium-bidi", "electron"]);
+  const update = await bundle("portable/update/cli.ts", {
+    ALIASMODE_UPDATE_COMPILED: "true", ALIASMODE_UPDATE_TRUST_JSON: JSON.stringify(trustJson),
+  });
+  return { side, update, assets };
+}
+
+async function assemble(destination: string, profile: "debug" | "release", trust: ReturnType<typeof managedBuildTrust>,
+  bundles?: Awaited<ReturnType<typeof slimBundles>>) {
   const out = resolve(destination);
   if (existsSync(out)) throw new Error("Choose an unused output path. Never overwrite an existing package.");
   const target = join(repo, "src-tauri", "target", profile);
@@ -61,7 +110,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
   for (const file of ["aliasmode.exe", "aliasmode-mcp.exe"]) copy(join(target, file), join(app, file));
   if (!slim) copy(join(resources, "firefox"), join(app, "firefox"));
   const runtime = join(app, "playwright");
-  copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
+  if (!slim) copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
   stageAgentRuntime(repo, runtime);
   const agent = join(runtime, "agent");
   const host = join(agent, "mcp-host.mjs");
@@ -84,7 +133,14 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     : 'const ALIASMODE_PACKAGED_DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "aliasmode.exe");';
   writeFileSync(host, binding + "\n" + readFileSync(host, "utf8"));
   // Compile separately so a subsequent installer build cannot pick up a portable sidecar.
-  await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, slim ? "managed-slim" : managed ? "managed" : true);
+  if (bundles) {
+    copy(join(target, "slim-helper.exe"), join(app, "aliasmode-sidecar.exe"));
+    copy(join(target, "slim-helper.exe"), join(stage, "AliasModeUpdate.exe"));
+    writeFileSync(join(agent, "sidecar.js"), bundles.side, { flag: "wx" });
+    mkdirSync(join(stage, "slim"));
+    for (const [file, bytes] of bundles.assets) writeFileSync(join(stage, "slim", file), bytes, { flag: "wx" });
+    writeFileSync(join(stage, "slim", "AliasModeUpdate.js"), bundles.update, { flag: "wx" });
+  } else await compileSidecar(repo, join(app, "aliasmode-sidecar.exe"), undefined, managed ? "managed" : true);
   for (const file of ["LICENSE", "NOTICE", "firefox-data/LICENSE", "web/fonts/Inter-LICENSE.txt"]) {
     copy(join(repo, file), join(stage, file));
   }
@@ -93,9 +149,8 @@ async function assemble(destination: string, profile: "debug" | "release", trust
     for (const name of ["aliasmode-cli.exe", "aliasmode-mcp.exe"]) {
       copy(join(target, "portable-console.exe"), join(stage, name));
     }
-    await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
+    if (!bundles) await compileUpdater(repo, join(stage, "AliasModeUpdate.exe"), {
       trustJson: trust.trustJson,
-      slim,
     });
     stageNotices(app, process.argv.includes("--offline"), slim);
   } else copy(join(repo, "portable", marker), join(stage, marker));
@@ -131,14 +186,29 @@ if (import.meta.main) {
   // Pin the matching archive and its executable independently of the caller.
   process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 = "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f";
   process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = firefoxSha256;
-  if (process.argv.includes("--offline")) checkCachedInputs();
-  else await prepareWindowsBundle();
+  const bundles = slim ? await slimBundles(trust.trustJson) : undefined;
+  if (!slim) {
+    if (process.argv.includes("--offline")) checkCachedInputs();
+    else await prepareWindowsBundle();
+  }
+  const env = bundles ? {
+    ...process.env,
+    SLIM_SIGNED_UPDATES: trust.trustJson ? "yes" : "no",
+    SLIM_ASSETS: JSON.stringify([...bundles.assets].map(([name, bytes]) =>
+      [name, createHash("sha256").update(bytes).digest("hex")])),
+    SLIM_SIDE_SHA: createHash("sha256").update(bundles.side).digest("hex"),
+    SLIM_UPDATE_SHA: createHash("sha256").update(bundles.update).digest("hex"),
+    TAURI_CONFIG: JSON.stringify({ bundle: { externalBin: [], resources: [] } }),
+  } : process.env;
   const cargo = Bun.spawn(["cargo", "build", "--bins", "--locked", "--features", slim ? "managed-portable-slim" : managed ? "managed-portable" : "portable",
     ...(managed ? ["--example", "managed_host"] : []),
+    ...(slim && profile === "debug" ? ["--config", "profile.dev.package.sha2.opt-level=3",
+      "--config", "profile.dev.package.flate2.opt-level=3",
+      "--config", "profile.dev.package.miniz_oxide.opt-level=3"] : []),
     ...(process.argv.includes("--offline") ? ["--offline"] : []),
     "--manifest-path", "src-tauri/Cargo.toml", "--target-dir", "src-tauri/target",
     ...(profile === "debug" ? [] : ["--release"])],
-  { cwd: repo, stdout: "inherit", stderr: "inherit" });
+  { cwd: repo, env, stdout: "inherit", stderr: "inherit" });
   if (await cargo.exited !== 0) throw new Error("Portable desktop build failed");
-  await assemble(out, profile, trust);
+  await assemble(out, profile, trust, bundles);
 }

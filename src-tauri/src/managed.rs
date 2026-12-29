@@ -13,6 +13,9 @@ const MARKER: &str = include_str!("../../portable/managed-marker.json");
 const GUI: &str = "aliasmode.exe";
 const MCP: &str = "aliasmode-mcp.exe";
 const SIDECAR: &str = "aliasmode-sidecar.exe";
+#[cfg(feature = "managed-portable-slim")]
+use crate::slim::NODE;
+#[cfg(not(feature = "managed-portable-slim"))]
 const NODE: &str = "playwright/node/node.exe";
 
 /// Private desktop-to-root signal, distinct from update handoff (43) and probes (42).
@@ -173,7 +176,12 @@ fn active(root: &Path) -> io::Result<PathBuf> {
     for name in [GUI, MCP, SIDECAR] {
         single_file(&app.join(name))?;
     }
-    for dir in ["playwright", "playwright/node", "playwright/agent"] {
+    for dir in [
+        "playwright",
+        #[cfg(not(feature = "managed-portable-slim"))]
+        "playwright/node",
+        "playwright/agent",
+    ] {
         plain(&app.join(dir), true)?;
     }
     #[cfg(not(feature = "managed-portable-slim"))]
@@ -182,6 +190,7 @@ fn active(root: &Path) -> io::Result<PathBuf> {
         single_file(&app.join("firefox/aliasmode.exe"))?;
     }
     for name in [
+        #[cfg(not(feature = "managed-portable-slim"))]
         NODE,
         "playwright/agent/mcp-host.mjs",
         "playwright/agent/managed-host.mjs",
@@ -259,6 +268,10 @@ pub struct Session {
     _access: Option<File>,
     pub data: PathBuf,
     pub app: PathBuf,
+    #[cfg(feature = "managed-portable-slim")]
+    pub runtime: Option<crate::slim::Runtime>,
+    #[cfg(feature = "managed-portable-slim")]
+    pub full_update: bool,
 }
 
 impl Session {
@@ -278,7 +291,9 @@ impl Session {
         let exe = physical_exe(&env::current_exe()?)?;
         let root = exe
             .ancestors()
-            .nth(if internal {
+            .nth(if cfg!(feature = "managed-portable-slim") && name == NODE {
+                2
+            } else if internal {
                 3 + Path::new(name).components().count()
             } else {
                 1
@@ -312,7 +327,7 @@ impl Session {
         let session = shared(&root.join("session.lock"))?;
         let pair = active(root)?;
         let app = pair.join("app");
-        let expected = if internal {
+        let expected = if internal && !(cfg!(feature = "managed-portable-slim") && name == NODE) {
             app.join(name)
         } else {
             root.join(name)
@@ -354,7 +369,17 @@ impl Session {
             None
         };
         plain(&data, true)?;
+        #[cfg(feature = "managed-portable-slim")]
+        let full_update = crate::slim::check_layout(root, &app, internal)?;
         Ok(Self {
+            #[cfg(feature = "managed-portable-slim")]
+            full_update,
+            #[cfg(feature = "managed-portable-slim")]
+            runtime: if name == GUI || name == NODE {
+                Some(crate::slim::Runtime::open(root, Some(&app))?)
+            } else {
+                None
+            },
             _session: session,
             _access: access,
             data,

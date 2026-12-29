@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { managedBuild } from "./paths.ts";
+import { managedBuild, slimPortableBuild } from "./paths.ts";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -83,7 +83,7 @@ export function helperEnvironment(): NodeJS.ProcessEnv {
 }
 
 function defaultHelperPath(): string {
-  return join(dirname(process.execPath), process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
+  return join(dirname(process.execPath), slimPortableBuild ? ".." : ".", process.platform === "win32" ? "aliasmode-mcp.exe" : "aliasmode-mcp");
 }
 
 function tunnelUrl(baseUrl: string): string {

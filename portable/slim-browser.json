@@ -1,0 +1,8 @@
+{
+  "firefox": {
+    "executable": "aliasmode.exe",
+    "sha256": "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db",
+    "version": "159.0-beta.43",
+    "archiveSha256": "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f"
+  }
+}

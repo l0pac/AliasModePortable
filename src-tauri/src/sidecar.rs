@@ -276,10 +276,22 @@ async fn wait_for_health(port: u16, nonce: &str, root: &Path) -> Result<(), Stri
 }
 
 fn scrubbed_sidecar_command(app: &AppHandle, data: &Path) -> Result<Command, String> {
+    #[cfg(not(feature = "managed-portable-slim"))]
     let command = app
         .shell()
         .sidecar("aliasmode-sidecar")
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    // The readiness PID must be the owned Bun child, never a forwarding stub.
+    #[cfg(feature = "managed-portable-slim")]
+    let command = {
+        let runtime = crate::data_dir::desktop_runtime()?;
+        app.shell()
+            .command(&runtime.bun)
+            .args(&runtime.args)
+            .env_clear()
+            .envs(crate::slim::environment())
+    };
+    let command = command
         .env("CLOAKBROWSER_DOWNLOAD_URL", "")
         .env("ALIASMODE_ACCESS_TOKEN", "")
         .env("ALIASMODE_REFRESH_TOKEN", "")

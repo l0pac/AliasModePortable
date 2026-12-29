@@ -1,7 +1,9 @@
 #[path = "../forward.rs"]
 mod forward;
 use aliasmode_desktop::managed::{physical_exe, Session};
-use std::{env, io, process::Command};
+#[cfg(not(feature = "managed-portable-slim"))]
+use std::process::Command;
+use std::{env, io};
 
 fn launch() -> io::Result<()> {
     let exe = env::current_exe()?;
@@ -24,11 +26,31 @@ fn launch() -> io::Result<()> {
         if physical_exe(&helper)? != helper {
             return Err(io::Error::other("Invalid import helper"));
         }
+        #[cfg(not(feature = "managed-portable-slim"))]
         let mut command = Command::new(helper);
+        // Keep the proven OS parent for the import source-busy check. The
+        // helper must acquire exclusive locks, so pin only root files here.
+        #[cfg(feature = "managed-portable-slim")]
+        let runtime = aliasmode_desktop::slim::Runtime::open(root, None)?;
+        #[cfg(feature = "managed-portable-slim")]
+        let mut command = runtime.command();
         command.args(env::args_os().skip(1)).current_dir(root);
         drop(session);
         return Err(forward::run(command));
     }
+    #[cfg(feature = "managed-portable-slim")]
+    let runtime;
+    #[cfg(feature = "managed-portable-slim")]
+    let mut command = if session.full_update {
+        std::process::Command::new(session.app.join("aliasmode-sidecar.exe"))
+    } else {
+        runtime = aliasmode_desktop::slim::Runtime::open(
+            session.app.ancestors().nth(3).unwrap(),
+            Some(&session.app),
+        )?;
+        runtime.command()
+    };
+    #[cfg(not(feature = "managed-portable-slim"))]
     let mut command = Command::new(session.app.join("aliasmode-sidecar.exe"));
     if name == "aliasmode-mcp.exe" {
         command.arg("__mcp");

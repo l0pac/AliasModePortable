@@ -5,7 +5,7 @@ import process from "node:process";
 import { discoverRuntime } from "./runtime-client.mjs";
 import { configureClients, type SetupClient } from "./setup.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
-import { managedBuild, portableBuild } from "../paths.ts";
+import { managedBuild, portableBuild, slimPortableBuild } from "../paths.ts";
 
 const VERSION = ALIASMODE_VERSION;
 // Tauri keeps Linux resources in lib/<productName> beside bin.
@@ -52,11 +52,13 @@ function helperExecutable(): string {
 }
 
 export function desktopExecutable(): string {
+  if (slimPortableBuild) return join(dirname(process.execPath), "..", "AliasModePortable.exe");
   if (managedBuild) return join(dirname(process.execPath), "..", "..", "..", "AliasModePortable.exe");
   return join(dirname(process.execPath), process.platform === "win32" ? (portableBuild ? "aliasmode.exe" : "AliasMode.exe") : "aliasmode");
 }
 
 function nodeExecutable(root: string): string {
+  if (slimPortableBuild) return join(dirname(process.execPath), "node.exe");
   return join(root, "node", process.platform === "win32" ? "node.exe" : "node");
 }
 

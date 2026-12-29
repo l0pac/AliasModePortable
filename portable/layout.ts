@@ -93,8 +93,10 @@ export function portableLayout(executable: string, args: readonly string[], pair
   if (!pair) mkdirSync(data, { recursive: true });
   plain(data, true);
   const tmp = join(data, "tmp");
-  mkdirSync(tmp, { recursive: true });
-  plain(tmp, true);
+  // A Slim runtime/version check may precede the very first import.
+  const versionOnly = slimPortableBuild && args.length === 2 && args[0] === "__mcp" && args[1] === "version";
+  if (!versionOnly) mkdirSync(tmp, { recursive: true });
+  if (!versionOnly || lstatSync(tmp, { throwIfNoEntry: false })) plain(tmp, true);
   for (const entry of readdirSync(data, { withFileTypes: true })) {
     plain(join(data, entry.name), entry.isDirectory());
   }

@@ -24,8 +24,9 @@ function files(dir: string, recursive = false): string[] {
 // A cached executable alone cannot identify the browser's DLLs, resources or modified add-on.
 export function checkNoticeInputs(app: string, slim = false) {
   if (Bun.revision !== "7c45ed97def1264717a1b55ab0f789f2ea58f986" ||
+      (slim ? existsSync(join(app, "playwright/node")) :
       hash(readFileSync(join(app, "playwright/node/node.exe"))) !==
-        "0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4") {
+        "0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4")) {
     throw new Error("Portable Bun or Node runtime does not match notices");
   }
   if (slim) return;
@@ -62,7 +63,7 @@ function collect(app: string, offline: boolean, slim = false) {
   }
 
   const metadata = execFileSync("cargo", ["metadata", "--locked", "--format-version", "1",
-    "--manifest-path", "src-tauri/Cargo.toml", "--features", "managed-portable",
+    "--manifest-path", "src-tauri/Cargo.toml", "--features", slim ? "managed-portable-slim" : "managed-portable",
     "--filter-platform", "x86_64-pc-windows-msvc", ...(offline ? ["--offline"] : [])],
   { cwd: repo, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   for (const crate of JSON.parse(metadata).packages as Crate[]) {

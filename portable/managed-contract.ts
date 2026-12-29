@@ -56,8 +56,8 @@ export function select(root: string, expectedApp: string, checked: Check, slimBu
     checked(join(app, "firefox"), true);
     checked(join(app, "firefox/aliasmode.exe"));
   }
-  for (const dir of ["playwright", "playwright/node", "playwright/agent"]) checked(join(app, dir), true);
-  for (const file of ["playwright/node/node.exe",
+  for (const dir of ["playwright", ...(slimBuild ? [] : ["playwright/node"]), "playwright/agent"]) checked(join(app, dir), true);
+  for (const file of [slimBuild ? "playwright/agent/sidecar.js" : "playwright/node/node.exe",
     "playwright/agent/mcp-host.mjs", "playwright/agent/managed-host.mjs", "playwright/agent/managed-host.node"]) {
     checked(join(app, file));
   }
