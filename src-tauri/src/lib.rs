@@ -5,13 +5,13 @@ mod credentials;
 mod data_dir;
 #[cfg(feature = "managed-portable")]
 pub mod managed;
-#[cfg(feature = "managed-portable-slim")]
-pub mod slim;
 #[cfg_attr(feature = "managed-portable", path = "portable_releases.rs")]
 mod releases;
 mod runtime_descriptor;
 mod shutdown;
 mod sidecar;
+#[cfg(feature = "managed-portable-slim")]
+pub mod slim;
 #[cfg(any(not(feature = "portable"), test))]
 mod storage_location;
 mod tray;
