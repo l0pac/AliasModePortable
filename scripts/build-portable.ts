@@ -111,7 +111,7 @@ async function assemble(destination: string, profile: "debug" | "release", trust
   if (!slim) copy(join(resources, "firefox"), join(app, "firefox"));
   const runtime = join(app, "playwright");
   if (!slim) copy(join(resources, "playwright", "node", "node.exe"), join(runtime, "node", "node.exe"));
-  stageAgentRuntime(repo, runtime);
+  stageAgentRuntime(repo, runtime, slim);
   const agent = join(runtime, "agent");
   const host = join(agent, "mcp-host.mjs");
   if (managed) {

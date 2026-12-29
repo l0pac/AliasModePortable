@@ -54,7 +54,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
     if (!host.plain(join(root, "slim/AliasModeUpdate.js"), false) ||
         !host.plain(join(app, "playwright/agent/sidecar.js"), false) ||
         host.exists(join(app, "playwright/node")) ||
-        entries.some(entry => /(?:^|\/)(?:bun|node|bunx)\.exe$/i.test(entry.path))) {
+        entries.some(entry => /(?:^|\/)\.bin(?:\/|$)|\.bunx$|^playwright\/.*\.exe$/i.test(entry.path))) {
       throw new Error("Unexpected Slim runtime layout");
     }
     // A Bun standalone image alone exceeds this limit. Only the small

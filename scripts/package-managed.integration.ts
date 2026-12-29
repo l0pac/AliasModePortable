@@ -91,7 +91,7 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     expect(checkSlim).toThrow("Unexpected Slim runtime layout");
     rmSync(join(appDir, "playwright/node"), { recursive: true });
     checkSlim();
-    for (const name of ["bun.exe", "Node.exe", "firefox.exe"]) {
+    for (const name of ["bun.exe", "Node.exe", "firefox.exe", "playwright-core.exe", "playwright-core.bunx"]) {
       const file = join(appDir, "playwright/agent", name);
       writeFileSync(file, syntheticPeX64({}));
       expect(checkSlim).toThrow();
