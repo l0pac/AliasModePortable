@@ -73,6 +73,16 @@ if ($Slim) {
   $status = & "$out\AliasModeUpdate.exe" status
   if ($LASTEXITCODE -or !($status | ConvertFrom-Json).ok) { throw 'Cold Slim bootstrap failed' }
   $env:ALIASMODE_RUNTIME_OFFLINE = '1'
+  function Open-RuntimeTestWriter([string]$path, [IO.FileMode]$mode) {
+    # Retry only sharing and lock violations while acquiring the exclusive test handle.
+    for ($retry = 0; ; $retry++) {
+      try { return [IO.File]::Open($path, $mode, 'Write', 'None') }
+      catch [IO.IOException] {
+        if ($retry -ge 20 -or $_.Exception.HResult -notin 0x80070020,0x80070021) { throw }
+        Start-Sleep -Milliseconds 100
+      }
+    }
+  }
   foreach ($item in @{
       'bun.exe' = '3317ecb8c97997ad4e3e48faf133a2bc58feab9fb7c73d7551c7a2cfefa0934a'
       'node.exe' = '0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4'
@@ -80,13 +90,13 @@ if ($Slim) {
     $file = Join-Path "$out\runtime" $item.Key
     if ((Get-FileHash -LiteralPath $file).Hash -ne $item.Value) { throw 'Runtime pin mismatch' }
     $size = (Get-Item $file).Length
-    $writer = [IO.File]::Open($file,'Append','Write','None')
+    $writer = Open-RuntimeTestWriter $file 'Append'
     try { $writer.WriteByte(0) } finally { $writer.Dispose() }
     & $sidecar list 2>$null
     if (!$LASTEXITCODE) { throw 'CLI accepted corrupt runtime' }
     & "$out\AliasModeUpdate.exe" status 2>$null
     if (!$LASTEXITCODE) { throw 'Updater accepted corrupt runtime' }
-    $writer = [IO.File]::Open($file,'Open','Write','None')
+    $writer = Open-RuntimeTestWriter $file 'Open'
     try { $writer.SetLength($size) } finally { $writer.Dispose() }
     $alias = Join-Path $base 'linked.exe'
     New-Item -ItemType HardLink -Path $alias -Target $file | Out-Null
