@@ -7,11 +7,12 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSyntheticCleanManagedRoot, markBootstrap, syntheticPeX64, TEST_NOW_ISO } from '../portable/update/test-fixtures.ts';
-import { buildForkReleaseIdentity, buildRevocationList } from '../portable/update/contract.ts';
+import { buildForkReleaseIdentity, buildRevocationList, buildUpdateManifest } from '../portable/update/contract.ts';
 import { packManagedRelease } from '../portable/update/release.ts';
 import { parseAndValidateTrustConfig } from '../portable/update/trust.ts';
 import { verifyUpdatePackage } from '../portable/update/verify.ts';
 import { createPortableTestHostFs } from '../portable/update/windows.ts';
+import { manifest as readManifest } from './metadata.mjs';
 import { bytes, runtimeChecks, sha } from './authority.mjs';
 import { clientKey, fixture, put, runtimeResult, success } from './fixtures.mjs';
 
@@ -110,6 +111,15 @@ test('isolated offline CLI, real packer and client verification with disposable 
       }
       const next = packManagedRelease({ sourceManagedRoot: src.root, outputDir: candidate, ...options,
         compression: i ? 'deflate-1m-v1' : 'raw', expectedFirefoxSha256: src.firefoxSha, host });
+      if (appVersion === '0.1.0-beta.82') {
+        // Keep all counts, hashes, sizes and sort order intact. Both verifiers
+        // must independently reject an omitted worker even with a replacement.
+        const bad = structuredClone(next.manifest);
+        const worker = bad.files.find(file => file.path === 'playwright/synchronizer-worker.mjs')!;
+        worker.path = 'playwright/synchronizer-wrong.mjs';
+        expect(() => buildUpdateManifest(bad)).toThrow('synchronizer');
+        expect(() => readManifest(bytes(bad), input.channel)).toThrow('synchronizer');
+      }
       const install = join(candidate,'install');
       renameSync(src.root,install);
       input.manifestSha256 = next.manifestSha256;

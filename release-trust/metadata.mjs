@@ -110,9 +110,9 @@ export function manifest(raw, channel) {
       check(f.sha256 === sha(bytes(identity)) && f.size === bytes(identity).length, 'Подмена идентичности приложения');
     }
   }
+  check(!missing.size && total === pkg.totalUnpackedBytes, 'Неполный пакет');
   if (syncRequired) check(files.some(f => f.path === 'playwright/synchronizer-worker.mjs' && f.size > 0),
     'Отсутствует synchronizer-worker.mjs');
-  check(!missing.size && total === pkg.totalUnpackedBytes, 'Неполный пакет');
   return m;
 }
 
