@@ -72,9 +72,33 @@ pub fn resolve(_app: &tauri::AppHandle) -> Result<PathBuf, String> {
     from_exe()
 }
 
+// Tauri resolves the sidecar relative to the canonical executable. Use the
+// same spelling for the five storage arguments, even after an 8.3 launch.
+// Check the original path first so canonicalization cannot hide a junction.
+#[cfg(all(windows, any(not(feature = "managed-portable"), test)))]
+fn simple_image(exe: &Path) -> io::Result<PathBuf> {
+    for dir in exe
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        plain(dir, true)?;
+    }
+    plain(exe, false)?;
+    let physical = fs::canonicalize(exe)?;
+    if physical.to_str().is_none() {
+        return Err(io::Error::other("Invalid portable executable path"));
+    }
+    Ok(crate::cli_compatible_windows_path(&physical))
+}
+
 #[cfg(not(feature = "managed-portable"))]
 pub fn from_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let exe = simple_image(&exe).map_err(|e| e.to_string())?;
     let app = exe.parent().ok_or("Missing application path")?;
     layout(app)
         .map_err(|e| format!("Check {MARKER} and the data folder in the portable package. {e}"))
@@ -116,6 +140,19 @@ pub fn lock(data: &Path) -> io::Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn simple_image_matches_the_sidecar_directory_despite_launch_casing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("Portable Copy").join("app");
+        fs::create_dir_all(&app).unwrap();
+        let exe = app.join("aliasmode.exe");
+        fs::write(&exe, "").unwrap();
+        let launch = tmp.path().join(r"PORTABLE COPY\app\aliasmode.exe");
+        let expected = crate::cli_compatible_windows_path(&fs::canonicalize(&exe).unwrap());
+        assert_eq!(simple_image(&launch).unwrap(), expected);
+    }
 
     #[test]
     fn lock_is_released_without_deleting_the_lock_file() {

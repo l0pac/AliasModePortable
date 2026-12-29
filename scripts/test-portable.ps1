@@ -6,8 +6,16 @@ $ErrorActionPreference = 'Stop'
 $packagePath = (Resolve-Path -LiteralPath $Package).Path
 if (!(Test-Path -LiteralPath "$packagePath\aliasmode-portable.json") -or
     (Test-Path -LiteralPath "$packagePath\data")) { throw 'Expected a fresh portable build without data' }
-$scratch = if ($Managed) { (Resolve-Path "$PSScriptRoot\..\src-tauri\target").Path } else { $env:TEMP }
-$base = Join-Path $scratch ("portable-test-" + [guid]::NewGuid().ToString('N'))
+# Use the runner's short workspace when available. Resolve 8.3 components
+# for storage assertions, but keep the caller's spelling for simple launches.
+$scratch = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP }
+           elseif ($Managed) { (Resolve-Path "$PSScriptRoot\..\src-tauri\target").Path }
+           else { $env:TEMP }
+if (![IO.Path]::IsPathFullyQualified($scratch)) { throw 'Expected an absolute scratch directory' }
+$physical = [IO.Path]::GetFullPath($scratch)
+$leaf = "portable-test-" + [guid]::NewGuid().ToString('N')
+$base = Join-Path $physical $leaf
+$launchBase = Join-Path $scratch $leaf
 $logs = if ($env:BB_THREAD_STORAGE) { $env:BB_THREAD_STORAGE } else { $base }
 $pair = ''
 if ($Managed) {
@@ -303,7 +311,8 @@ function Test-ManagedRefusals([string]$root,[string]$active,[string]$source,[str
 }
 function Test-PortableDesktop([string]$root,[bool]$create) {
   $active = Get-TestPair $root
-  $exe = if ($Managed) { "$root\aliasmodeportable.exe".ToLowerInvariant() } else { "$active\app\aliasmode.exe" }
+  $exe = if ($Managed) { "$root\aliasmodeportable.exe".ToLowerInvariant() }
+         else { Join-Path $launchBase (Split-Path $root -Leaf) 'app\aliasmode.exe' }
   $helper = if ($Managed) { "$root\aliasmode-mcp.exe" } else { "$active\app\aliasmode-mcp.exe" }
   $marker=Join-Path $active 'data\agent-runtime.json'
   if (Test-Path $marker) { throw 'Stale descriptor' }
@@ -317,16 +326,22 @@ function Test-PortableDesktop([string]$root,[bool]$create) {
   try {
     $deadline=(Get-Date).AddSeconds(45)
     while(!(Test-Path $marker) -and !$proc.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-    if(!(Test-Path $marker)){Get-Content $stderr -Tail 6; throw "No readiness descriptor. Exit $($proc.ExitCode)"}
+    if (!(Test-Path $marker)) {
+      # Never print arbitrary desktop/sidecar stderr or runtime credentials.
+      $failed = (Test-Path -LiteralPath $stderr) -and
+        (Select-String -LiteralPath $stderr -SimpleMatch 'sidecar exited during startup' -Quiet)
+      Write-Warning "No descriptor for PID $($proc.Id), sidecar exited early=$failed, image length=$($exe.Length), data length=$($active.Length + 5), alternate spelling=$($launchBase -cne $base)"
+      throw "No readiness descriptor. Exit $($proc.ExitCode)"
+    }
     $r=Get-Content $marker -Raw | ConvertFrom-Json
     if ($Managed) {
       $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id) AND ProcessId = $([int]$r.desktopPid)"
       if ($child.ExecutablePath -ne "$active\app\aliasmode.exe") { throw 'Wrong desktop child' }
       $desktop = Get-Process -Id $child.ProcessId
-      $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id) AND ProcessId = $([int]$r.sidecarPid)"
-      if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong sidecar child' }
-      "Launcher PID $($proc.Id), desktop PID $($desktop.Id), sidecar PID $($worker.ProcessId)"
     }
+    $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id) AND ProcessId = $([int]$r.sidecarPid)"
+    if ($worker.ExecutablePath -ne "$active\app\aliasmode-sidecar.exe") { throw 'Wrong sidecar child' }
+    "Launcher PID $($proc.Id), desktop PID $($desktop.Id), sidecar PID $($worker.ProcessId)"
     if($r.desktopPid -ne $desktop.Id -or $r.readiness -ne 'local'){throw 'wrong desktop'}
     $listener = Get-NetTCPConnection -LocalPort 50401 -State Listen -ErrorAction Stop
     if ($listener.OwningProcess -ne $r.sidecarPid -or $listener.LocalAddress -ne '127.0.0.1') {
