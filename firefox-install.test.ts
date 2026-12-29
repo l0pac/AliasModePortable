@@ -26,7 +26,7 @@ for (const args of [["--engine", "firefox"], ["--engine", "invalid"]]) {
 }
 
 
-function fixture(platform: "linux" | "darwin" | "win32" = "linux", writeEnv = true) {
+function fixture(platform: NodeJS.Platform = "linux", writeEnv = true, arch = platform === "darwin" ? "arm64" : "x64") {
   const cwd = mkdtempSync(join(tmpdir(), "aliasmode-firefox-install-"));
   roots.push(cwd);
   const archive = join(cwd, "owned-browser.zip");
@@ -35,7 +35,7 @@ function fixture(platform: "linux" | "darwin" | "win32" = "linux", writeEnv = tr
     writeFileSync(join(cwd, ".env"), "CLOAKBROWSER_BINARY_PATH=existing-chromium\nALIASMODE_FIREFOX_BINARY_PATH=old-firefox\nALIASMODE_FIREFOX_BINARY_SHA256=old-hash\n");
   }
   const build: FirefoxRuntimeBuild = {
-    platform, arch: platform === "darwin" ? "arm64" : "x64",
+    platform, arch,
     executablePath: platform === "darwin" ? "AliasMode.app/Contents/MacOS/aliasmode" : platform === "win32" ? "aliasmode.exe" : "aliasmode",
     archiveSha256: hash("approved archive"), executableSha256: hash("approved executable"),
   };
@@ -185,13 +185,19 @@ test("Firefox setup rejects an unapproved archive before extraction or config ch
   expect(readFileSync(join(f.cwd, ".env"), "utf8")).toBe(original);
 });
 
+// The portable installer selects by host before touching the cache or transport.
+function portableFixture() {
+  return fixture(process.platform, false, process.arch);
+}
+
 test("slim Firefox uses its production installer path, local transport, SHA check, and moved cache", async () => {
-  const f = fixture("win32");
+  const f = portableFixture();
   let extracts = 0;
   const dependencies = {
     builds: [f.build],
     fetch: async () => new Response(readFileSync(f.archive)),
     extract: async (archive: string, destination: string, platform: NodeJS.Platform) => {
+      expect(platform).toBe(process.platform);
       extracts++;
       await f.extract(archive, destination);
     },
@@ -213,42 +219,47 @@ test("slim Firefox uses its production installer path, local transport, SHA chec
 test("slim Firefox rejects redirected cache, installed root, hardlink, and dangling junctions", async () => {
   const attacks = ["cache junction", "installed-root junction", "executable hardlink", "dangling installed-root junction"] as const;
   for (const attack of attacks) {
-    const f = fixture("win32");
+    const f = portableFixture();
     const dependencies = { builds: [f.build], fetch: async () => new Response(readFileSync(f.archive)), extract: f.extract };
     const runtimeRoot = join(f.cwd, "data", "runtimes");
     const cache = join(runtimeRoot, "browser");
     const installedRoot = join(cache, `firefox-${f.build.platform}-${f.build.arch}-${f.build.archiveSha256.slice(0, 16)}`);
     const external = join(f.cwd, "external");
     mkdirSync(dirname(cache), { recursive: true });
+    const externalExecutable = join(external, f.build.executablePath);
     mkdirSync(external);
     if (attack === "cache junction") {
       symlinkSync(external, cache, process.platform === "win32" ? "junction" : "dir");
     } else if (attack === "installed-root junction") {
       mkdirSync(cache, { recursive: true });
-      writeFileSync(join(external, f.build.executablePath), "approved executable");
+      mkdirSync(dirname(externalExecutable), { recursive: true });
+      writeFileSync(externalExecutable, "approved executable");
       symlinkSync(external, installedRoot, process.platform === "win32" ? "junction" : "dir");
     } else if (attack === "dangling installed-root junction") {
       mkdirSync(cache, { recursive: true });
       symlinkSync(join(external, "missing-target"), installedRoot, process.platform === "win32" ? "junction" : "dir");
     } else {
-      mkdirSync(installedRoot, { recursive: true });
       const executable = join(installedRoot, f.build.executablePath);
-      writeFileSync(join(external, f.build.executablePath), "approved executable");
-      linkSync(join(external, f.build.executablePath), executable);
+      mkdirSync(dirname(executable), { recursive: true });
+      mkdirSync(dirname(externalExecutable), { recursive: true });
+      writeFileSync(externalExecutable, "approved executable");
+      linkSync(externalExecutable, executable);
     }
+    let fetched = false;
     await expect(installPortableFirefox(runtimeRoot, {
       ...dependencies,
-      fetch: async () => { throw new Error("must reject unsafe cache before transport"); },
-    })).rejects.toThrow();
+      fetch: async () => { fetched = true; throw new Error("must reject unsafe cache before transport"); },
+    })).rejects.toThrow("Unsafe portable path");
+    expect(fetched).toBe(false);
     if (attack === "cache junction") expect(readdirSync(external)).toHaveLength(0);
     if (attack === "executable hardlink") {
-      expect(readFileSync(join(external, f.build.executablePath), "utf8")).toBe("approved executable");
+      expect(readFileSync(externalExecutable, "utf8")).toBe("approved executable");
     }
   }
 });
 
 test("slim Firefox leaves unpacked data behind a swapped junction and preserves the extract error", async () => {
-  const f = fixture("win32", false);
+  const f = portableFixture();
   const runtimeRoot = join(f.cwd, "data", "runtimes");
   const cache = join(runtimeRoot, "browser");
   const movedCache = join(runtimeRoot, "browser-owned-before-swap");
