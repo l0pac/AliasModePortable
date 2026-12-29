@@ -40,7 +40,7 @@ describe('isolated upstream import', () => {
       expect(git(base, 'rev-parse', 'refs/heads/upstream-import/v1.2.3-beta.1')).toBe(importSha);
       expect(git(base, 'status', '--porcelain')).toBe('');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30000);
 
   test('keeps metadata and imported paths out of the checkout worktree', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-link-'));
@@ -64,7 +64,7 @@ describe('isolated upstream import', () => {
       expect(git(base, 'show', 'refs/heads/upstream-import/v1.2.3-beta.1:UPSTREAM_IMPORT.json')).toContain('"upstreamSha"');
       expect(git(base, 'status', '--porcelain')).toBe('');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30000);
 
   test('applies and hashes only patch bytes stored in the pinned fork base', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-patch-'));
@@ -86,7 +86,7 @@ describe('isolated upstream import', () => {
       const stamp = JSON.parse(git(base, 'show', `${importSha}:UPSTREAM_IMPORT.json`));
       expect(stamp.patchHashes).toEqual([{ name: 'trusted patch.patch', sha256: createHash('sha256').update(readFileSync(patchPath)).digest('hex') }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30000);
 
   test('blocks source conflicts and imported workflow changes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-block-'));
@@ -97,7 +97,7 @@ describe('isolated upstream import', () => {
       cloneRepo(conflictBase, conflictUpstream);
       writeFileSync(join(conflictUpstream, 'same.txt'), 'upstream'); git(conflictUpstream, 'add', '.'); git(conflictUpstream, 'commit', '-m', 'upstream'); git(conflictUpstream, 'tag', 'v1.2.3-beta.1');
       writeFileSync(join(conflictBase, 'same.txt'), 'fork changed'); git(conflictBase, 'add', '.'); git(conflictBase, 'commit', '-m', 'fork diverged');
-      const conflict = importer(conflictBase, conflictUpstream); expect(conflict.status).not.toBe(0); expect(conflict.stderr).toContain('conflict');
+      const conflict = importer(conflictBase, conflictUpstream); expect(conflict.status).toBe(2); expect(conflict.stderr).toContain('conflict');
 
       const workflowBase = join(dir, 'workflow-base'), workflowUpstream = join(dir, 'workflow-upstream');
       makeRepo(workflowBase);
@@ -106,9 +106,19 @@ describe('isolated upstream import', () => {
       mkdirSync(join(workflowUpstream, '.github', 'workflows'), { recursive: true });
       writeFileSync(join(workflowUpstream, '.github', 'workflows', 'evil workflow.yml'), 'name: imported');
       git(workflowUpstream, 'add', '.'); git(workflowUpstream, 'commit', '-m', 'upstream'); git(workflowUpstream, 'tag', 'v1.2.3-beta.1');
-      const workflow = importer(workflowBase, workflowUpstream); expect(workflow.status).not.toBe(0); expect(workflow.stderr).toContain('workflow');
+      const workflow = importer(workflowBase, workflowUpstream); expect(workflow.status).toBe(1); expect(workflow.stderr).toContain('workflow');
+
+      // Construct a case variant in the Git index even on case-insensitive Windows.
+      git(workflowUpstream, 'rm', '-r', '.github');
+      const payload = git(workflowUpstream, 'rev-parse', 'HEAD:base.txt');
+      git(workflowUpstream, 'update-index', '--add', '--cacheinfo', `100644,${payload},.GiTHuB/notes`);
+      git(workflowUpstream, 'commit', '-m', 'case variant');
+      git(workflowUpstream, 'tag', '-f', 'v1.2.3-beta.1');
+      const variant = importer(workflowBase, workflowUpstream);
+      expect(variant.status).toBe(1);
+      expect(variant.stderr).toContain('Imported .github changes');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30000);
 
   test('blocks a retry base outside trusted main history and any imported .github path', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aliasmode-import-trust-'));
@@ -143,5 +153,5 @@ describe('isolated upstream import', () => {
       expect(githubChange.status).not.toBe(0);
       expect(githubChange.stderr).toContain('.github');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30000);
 });

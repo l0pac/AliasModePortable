@@ -20,13 +20,22 @@ process.once('exit', () => rmSync(configDir, { recursive: true, force: true }));
 function git(args, { input, ok = [0], env = {}, encoding = input ? 'buffer' : 'utf8' } = {}) {
   const result = spawnSync('git', ['-c', 'credential.helper=', ...args], { cwd: root, input, encoding, windowsHide: true,
     env: { ...process.env, ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig, GIT_TERMINAL_PROMPT: '0' } });
-  if (!ok.includes(result.status)) throw new Error(`git ${args[0]} failed (${result.status}; possible merge conflict): ${(result.stderr || result.stdout || '').toString().trim()}`);
+  if (!ok.includes(result.status)) {
+    if (result.status === 1 && ['merge-tree', 'apply'].includes(args[0])) {
+      console.error(`Import conflict during git ${args[0]}`);
+      process.exit(2);
+    }
+    throw new Error(`git ${args[0]} failed (${result.status})`);
+  }
   return encoding === 'buffer' ? result.stdout : (result.stdout ?? '').trim();
 }
 function nulPaths(bytes) {
   if (!bytes.length) return [];
   if (bytes.at(-1) !== 0) throw new Error('Malformed NUL-delimited Git path list');
   return bytes.toString('utf8').slice(0, -1).split('\0');
+}
+function githubPath(path) {
+  return /^\.github(?:[. ]*)(?:[/\\]|$)/i.test(path);
 }
 if (!/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag ?? '')) throw new Error('Expected an upstream beta tag');
 const baseSha = git(['rev-parse', '--verify', 'HEAD^{commit}']);
@@ -41,18 +50,19 @@ const ref = `refs/upstream-import/${tag}`;
 git(['fetch', '--no-tags', '--no-recurse-submodules', upstreamRepository, `refs/tags/${tag}:${ref}`]);
 const upstreamSha = git(['rev-parse', '--verify', `${ref}^{commit}`]);
 if (!sha40.test(upstreamSha)) throw new Error('Cannot resolve exact upstream commit');
+if (process.argv[5] !== undefined && process.argv[5] !== upstreamSha) throw new Error('Upstream tag SHA changed');
 
 // merge-tree writes only Git objects, never the candidate tree into a privileged
 // checkout. Every nonzero status, including unusual non-conflict failures, blocks.
 const mergedTree = git(['merge-tree', '--write-tree', '--no-messages', importBase, upstreamSha]);
 if (!/^[a-f0-9]{40}$/.test(mergedTree)) throw new Error('Git did not produce a clean merge tree');
-const changed = nulPaths(git(['diff-tree', '--no-commit-id', '-r', '--name-only', '-z', importBase, mergedTree], { encoding: 'buffer' }));
-const forbiddenGithub = changed.filter(path => path === '.github' || path.startsWith('.github/'));
+const changed = nulPaths(git(['diff-tree', '--no-renames', '--no-commit-id', '-r', '--name-only', '-z', importBase, mergedTree], { encoding: 'buffer' }));
+const forbiddenGithub = changed.filter(githubPath);
 if (forbiddenGithub.length) throw new Error(`Imported .github changes block import: ${forbiddenGithub.map(JSON.stringify).join(', ')}`);
 
 // Apply only trusted fork patches to an isolated temporary index. No worktree
 // exists in this operation; paths remain Git index entries, including symlinks.
-const indexDir = mkdtempSync(join(tmpdir(), 'aliasmode-upstream-index-'));
+const indexDir = mkdtempSync(join(configDir, 'index-'));
 const indexPath = join(indexDir, 'index');
 try {
   const indexEnv = { GIT_INDEX_FILE: indexPath };
@@ -66,8 +76,8 @@ try {
     patchHashes.push({ name: path.slice('patches/upstream/'.length), sha256: sha256(bytes) });
   }
   const tree = git(['write-tree'], { env: indexEnv });
-  const stagedPaths = nulPaths(git(['diff-tree', '--no-commit-id', '-r', '--name-only', '-z', importBase, tree], { encoding: 'buffer' }));
-  if (stagedPaths.some(path => path === '.github' || path.startsWith('.github/'))) throw new Error('Trusted patch modified .github; import blocked');
+  const stagedPaths = nulPaths(git(['diff-tree', '--no-renames', '--no-commit-id', '-r', '--name-only', '-z', importBase, tree], { encoding: 'buffer' }));
+  if (stagedPaths.some(githubPath)) throw new Error('Trusted patch modified .github; import blocked');
   const stamp = { schema: 1, upstreamRepository: 'aliasmode/aliasmode', upstreamTag: tag, upstreamSha, baseSha: importBase, patchHashes };
   const stampBytes = Buffer.from(JSON.stringify(stamp, null, 2) + '\n');
   const blob = git(['hash-object', '-w', '--stdin'], { input: stampBytes, encoding: 'utf8' });

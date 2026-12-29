@@ -8,15 +8,13 @@ on:
         description: Optional upstream version tag for a merge preflight only
         type: string
         required: false
-  schedule:
-    - cron: '23 6 * * *'
 
 permissions:
   contents: read
 
 jobs:
   upstream:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -90,6 +88,12 @@ jobs:
       - name: Exercise process crashes and recovery on Windows
         run: bun test ./portable/recovery/windows.integration.ts
       - run: bun test portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
+      - name: Verify native and fallback Windows process scans
+        shell: pwsh
+        run: |
+          bun test ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$env:RUNNER_TEMP\scan.xml"
+          if ($LASTEXITCODE) { throw 'Windows scan tests failed' }
+          ./scripts/check-windows-tests.ps1 -Report "$env:RUNNER_TEMP\scan.xml" -Mode scans
       - name: Confirm tests preserved the exact PR event tree
         run: node scripts/verify-tracked.mjs $env:GITHUB_SHA
       - name: Fetch pinned Firefox archive

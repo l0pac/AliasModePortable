@@ -54,7 +54,7 @@ The importer refuses to merge into existing data. It rejects active sessions, pe
 
 Run `pwsh -NoProfile -File scripts/check-portable-upstream.ps1 -Tag v0.1.0-beta.82` in the repository to check a specific release against committed HEAD. Without a tag the check uses the most recently published beta. It fetches a candidate reference and computes the merge tree without changing the branch, index or files. A conflict fails the job. A clean merge is only a preflight result.
 
-On the default branch the scheduled workflow checks upstream daily. A pull request runs a separate Windows build and relocation check. Neither job publishes or installs an update.
+See the [daily read-only release check and Windows Slim build](MANAGED.md#ежедневная-проверка-upstream). The original Portable Windows workflow keeps the manual tag preflight and the separate PR build and relocation checks. Neither workflow publishes or installs updates.
 
 ## Limits
 

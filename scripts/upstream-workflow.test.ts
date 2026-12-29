@@ -80,11 +80,71 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('GIT_CONFIG_VALUE_0: "false"');
   });
 
-  test('import retries use an ancestor Git object and never checkout existing import content', () => {
+  test('daily and manual discovery have no publication path or PR dependency', () => {
     const source = workflow('upstream-import.yml');
+    expect(workflow('portable.yml')).not.toContain('schedule:');
+    expect(source).toContain("cron: '17 6 * * *'");
+    expect(source).toContain("github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.UPSTREAM_IMPORT_ENABLED == 'true')");
+    expect(source).toContain("steps.release.outputs.state == 'new' || (github.event_name == 'workflow_dispatch' && inputs.check_current)");
+    expect(source).not.toMatch(/: write|secrets\.|persist-credentials: true|git push|gh pr|gh workflow|pull_request|publish:|self-hosted|continue-on-error/);
+    const [prepare, candidate] = source.split('\n  candidate:\n');
+    expect(prepare).toContain('node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$GITHUB_SHA" "$UPSTREAM_SHA"');
+    expect(prepare).toContain('git bundle create "$file" "$branch"');
+    expect(prepare).toContain('sha256sum');
+    expect(prepare).not.toMatch(/bun (install|test)|git checkout|cargo build/);
+    expect(candidate).toContain("needs.import.result == 'success' && needs.import.outputs.sha != ''");
+    expect(candidate).toContain('runs-on: windows-2022');
+    expect(candidate).toContain('BUNDLE_SHA256: ${{ needs.import.outputs.digest }}');
+    expect(candidate).toContain('node checks/scripts/upstream-bundle.mjs');
+    expect(candidate).toContain('../checks/scripts/upstream-windows.ps1 -Mode isolated');
+    expect(candidate).toContain('Upload test-only Windows Slim ZIP\n        if: success()');
+    for (const job of [prepare, candidate]) {
+      expect(job).toContain('contents: read');
+      expect(job).toContain('persist-credentials: false');
+      expect(job).toContain('::error');
+      expect(job).toContain('GITHUB_STEP_SUMMARY');
+      expect(job).toContain('actions/runs/');
+    }
+  });
+
+  test('both Windows gates verify the baseline, run the full suite and smoke the extracted Slim ZIP', () => {
+    const script = readFileSync(new URL('./upstream-windows.ps1', import.meta.url), 'utf8');
+    for (const step of ['bun-windows-x64-baseline.zip', '23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be',
+      'rustc -Vv', 'rustup show active-toolchain', 'bun install --frozen-lockfile', 'bun test --reporter=junit',
+      'check-windows-tests.ps1', 'bun run typecheck', 'bun run i18n:locales:check', 'desktop:prepare',
+      'cargo fmt', 'cargo test --locked', '--features managed-portable', 'Assert-ExactTree --after-cargo',
+      'bun run portable:build --managed --slim', '--record-tree', 'package-managed.ts" $name $sha --slim',
+      'test-portable.ps1" -Managed -Package "dist/$name.unpacked" -Slim', 'ZIP changed after verification']) {
+      expect(script).toContain(step);
+    }
+    const pin = JSON.parse(readFileSync(new URL('../portable/slim-browser.json', import.meta.url), 'utf8')).firefox;
+    for (const source of [script, workflow('portable.yml'), workflow('portable-package.yml'), workflow('firefox-compatibility.yml')]) {
+      expect(source).toContain('aliasmode-runtime-' + pin.version + '-r3');
+    }
+    expect(workflow('portable.yml')).toContain('check-windows-tests.ps1 -Report');
+  });
+
+  test('Firefox allocates Windows and Linux automatically, keeping the complete manual matrix', () => {
+    const source = workflow('firefox-compatibility.yml');
+    expect(source).toMatch(/on:\n  push:[\s\S]+\n  pull_request:[\s\S]+\n  workflow_dispatch:/);
+    expect(source).toContain('  windows:\n    runs-on: windows-latest');
+    expect(source).toContain('runs-on: ${{ matrix.runner }}');
+    const selection = /include: >-\s+\$\{\{ fromJSON\(github.event_name == 'workflow_dispatch' &&\s*'([^']+)' \|\|\s*'([^']+)'\) \}\}/.exec(source)!;
+    const manual = JSON.parse(selection[1]!);
+    const automatic = JSON.parse(selection[2]!);
+    expect(automatic).toEqual([manual[0]]);
+    expect(manual.map((row: any) => [row.runner, row.platform, row.architecture])).toEqual([
+      ['ubuntu-24.04', 'linux', 'x86_64'], ['macos-15', 'darwin', 'arm64'], ['macos-15-intel', 'darwin', 'x86_64'],
+    ]);
+    expect(source).not.toContain('continue-on-error');
+  });
+
+  test('import retries use an ancestor Git object and never checkout existing import content', () => {
+    const source = workflow('upstream-import-pr.yml');
+    expect(source).not.toContain('schedule:');
     const gates = source.match(/^    if: .+$/gm);
-    const gate = "    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && github.ref == 'refs/heads/main'";
-    expect(gates).toEqual([gate, gate + " && needs.import.result == 'success'"]);
+    const gate = "    if: vars.UPSTREAM_IMPORT_ENABLED == 'true' && vars.UPSTREAM_PR_ENABLED == 'true' && github.ref == 'refs/heads/main'";
+    expect(gates).toEqual([gate, gate + " && needs.import.result == 'success' && needs.import.outputs.import_sha != ''"]);
     expect(source).toContain('persist-credentials: false');
     expect(source).toContain('contents: read');
     expect(source).toContain('--base upstream-candidate');
@@ -92,7 +152,8 @@ describe('upstream automation trust boundary', () => {
     expect(source).not.toContain('--base main');
     expect(source).not.toContain('pull_request_target');
     expect(source).toContain('git merge-base --is-ancestor "$base" "$GITHUB_SHA"');
-    expect(source).toContain('node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$BASE_SHA"');
+    expect(source).toContain('test "$sha" = "$EXISTING_SHA"');
+    expect(source).toContain('node scripts/upstream-import.mjs "$GITHUB_WORKSPACE" "$TAG" "$BASE_SHA" "$UPSTREAM_SHA"');
     expect(source).not.toContain('git checkout --detach');
     expect(source).toContain('while IFS= read -r -d');
     expect(source).not.toContain('tr -d');
@@ -115,8 +176,7 @@ describe('upstream automation trust boundary', () => {
     expect(writer).toContain('id: recreate');
     expect(source).toContain('verified_sha: ${{ steps.recreate.outputs.verified_sha }}');
     expect(source).toContain('tag: ${{ steps.validate.outputs.tag }}');
-    expect(source).toMatch(/bun install --frozen-lockfile[\s\S]*node \.\.\/checks\/scripts\/verify-tracked\.mjs[\s\S]*Assert-ExactTree\s+bun test/);
-    expect(source).toContain('bun ../checks/scripts/package-managed.ts "upstream-$env:EXPECTED_SHA" $env:EXPECTED_SHA');
+    expect(source).toContain('../checks/scripts/upstream-windows.ps1 -Mode strict');
     const upload = source.split('      - name: Upload managed package')[1]!;
     expect(upload).not.toContain('always()');
     expect(upload).toContain('verified_sha }}.zip');
@@ -140,13 +200,43 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain('branches:');
     expect(source).toContain('main');
     expect(source).toContain('Build managed Windows package from exact SHA');
-    expect(source).toContain('skipped');
-    expect(source).toContain('xfail');
+    expect(source).toContain('upstream-slim-test-');
     expect(source).toContain('pull-requests: read');
     expect(source).not.toContain('contents: write');
     expect(source).not.toContain('pull_request_target');
     expect(source).not.toContain('secrets.');
   });
+
+  test('Windows suite accepts only documented inactive cases with both required process scans', () => {
+    const script = join(import.meta.dir, 'check-windows-tests.ps1');
+    const policy = JSON.parse(readFileSync(join(import.meta.dir, 'windows-test-exclusions.json'), 'utf8'));
+    expect(policy).toHaveLength(30);
+    expect(readFileSync(script, 'utf8')).toContain('xfail|xpass');
+    const cwd = mkdtempSync(join(tmpdir(), 'windows-suite-'));
+    const report = join(cwd, 'report.xml'), log = join(cwd, 'suite.log');
+    const scans = ['native Windows scan lists this process with the same fields as WMI',
+      'the Windows process scan works when PATH has no PowerShell folder'];
+    const run = (mode = 'isolated', skipped = policy, passed = scans, suffix = '') => {
+      const rows = passed.map(name => `<testcase file="launcher.test.ts" name="${name}" assertions="1"/>`);
+      for (const {file, name} of skipped) rows.push(`<testcase file="${file}" name="${name}"><skipped/></testcase>`);
+      writeFileSync(report, `<testsuites tests="${rows.length}" failures="0" skipped="${skipped.length}"><testsuite><testsuite>${rows.join('')}</testsuite></testsuite></testsuites>`);
+      writeFileSync(log, `${passed.length} pass\n${skipped.length} skip\n0 fail\n${suffix}`);
+      const shell = Bun.which('pwsh') ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
+      return spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Report', report, '-Log', log, '-Mode', mode],
+        { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    };
+    try {
+      const ok = run();
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(run('strict').status).not.toBe(0);
+      expect(run('strict', []).status).toBe(0);
+      expect(run('isolated', [{ ...policy[0], file: 'another.test.ts' }, ...policy.slice(1)]).status).not.toBe(0);
+      expect(run('isolated', [...policy, policy[0]]).status).not.toBe(0);
+      expect(run('isolated', policy, scans.slice(1)).status).not.toBe(0);
+      expect(run('isolated', policy, scans, 'XPASS').status).not.toBe(0);
+      expect(run('isolated', policy, scans, '1 fail').status).not.toBe(0);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }, 60000);
 
   test('actual tracked bytes are checked even when an install hides an edit from Git', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'tracked-'));
@@ -184,7 +274,8 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain("writeFileSync(globalConfig, '', { flag: 'wx' })");
     expect(source).toContain('Import base must be a Git commit in the trusted main history');
     expect(source).toContain("const testUpstream = process.env.ALIASMODE_TEST_UPSTREAM === '1' && process.env.ALIASMODE_UPSTREAM_REPOSITORY?.startsWith('file://')");
-    expect(source).toContain("path === '.github' || path.startsWith('.github/')");
+    expect(source).toContain('changed.filter(githubPath)');
+    expect(source).toContain('stagedPaths.some(githubPath)');
     expect(source).not.toContain("writeFileSync(join(root");
     expect(source).not.toContain("'switch'");
   });

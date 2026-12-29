@@ -168,89 +168,14 @@ jobs:
           Set-Location source
           node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA
           if ($LASTEXITCODE) { throw 'Candidate tree differs before install' }
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.2.21
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.89.0"
           components: rustfmt
-      - name: Install source dependencies without repository credentials
-        working-directory: source
-        run: bun install --frozen-lockfile
-      - name: Require exact tree after install and JavaScript tests
+      - name: Build managed Windows package from exact SHA (strict Slim)
         working-directory: source
         shell: pwsh
-        run: |
-          function Assert-ExactTree {
-            node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA
-            if ($LASTEXITCODE) { throw 'Install or tests changed the candidate tree' }
-          }
-          Assert-ExactTree
-          bun test 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\bun-tests.log"
-          $testExit = $LASTEXITCODE
-          if ($testExit -ne 0) { throw 'Bun test suite failed' }
-          $log = Get-Content "$env:RUNNER_TEMP\bun-tests.log" -Raw
-          $pass = [regex]::Matches($log, '(?m)^\s*(\d+) pass\s*$') | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum
-          $fail = [regex]::Matches($log, '(?m)^\s*(\d+) fail\s*$') | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum
-          $skip = [regex]::Matches($log, '(?m)^\s*(\d+) skip(?:ped)?\s*$') | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum
-          if ($pass.Count -eq 0 -or [int]($pass.Sum ?? 0) -le 0 -or [int]($fail.Sum ?? 0) -ne 0 -or [int]($skip.Sum ?? 0) -ne 0 -or $log -match '(?i)xfail|xpass') { throw 'Test summary missing or has failures, skips, xfail, or xpass' }
-          Assert-ExactTree
-          "Bun tests: passed $($pass.Sum), failed 0, skipped 0, xfail/xpass 0" | Add-Content $env:GITHUB_STEP_SUMMARY
-      - name: Type and locale checks
-        working-directory: source
-        shell: pwsh
-        run: |
-          bun run typecheck
-          if ($LASTEXITCODE -ne 0) { throw 'Type check failed' }
-          bun run i18n:locales:check
-          if ($LASTEXITCODE -ne 0) { throw 'Locale check failed' }
-      - name: Rust test and format checks before package build
-        working-directory: source
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'aliasmode-159.0-beta.43-win.x86_64.zip'
-          curl.exe -fsSL --max-time 300 'https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip' -o $archive
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned Firefox archive download failed' }
-          $env:ALIASMODE_FIREFOX_ARCHIVE = $archive
-          "ALIASMODE_FIREFOX_ARCHIVE=$archive" | Add-Content $env:GITHUB_ENV
-          $env:ALIASMODE_FIREFOX_ARCHIVE_SHA256 = '3f90bb44d15c8e27a8fb360e973e66204927d991368cbaf102e5765b72004961'
-          $env:ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = 'a3da874e625ea1a0927ce2403d21abe7170263f16544bd60973672f312a17c85'
-          bun run desktop:prepare
-          if ($LASTEXITCODE) { throw 'Rust test resources unavailable' }
-          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          if ($LASTEXITCODE -ne 0) { throw 'Rust formatting check failed' }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features managed-portable 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\rust-tests.log"
-          $rustExit = $LASTEXITCODE
-          if ($rustExit -ne 0) { throw 'Rust tests failed' }
-          $rustLog = Get-Content "$env:RUNNER_TEMP\rust-tests.log" -Raw
-          $rows = [regex]::Matches($rustLog, '(?m)^test result: .+? (\d+) passed; (\d+) failed; (\d+) ignored;')
-          if ($rows.Count -eq 0) { throw 'Rust test counts are missing' }
-          $rustPassed = 0
-          foreach ($row in $rows) {
-            $rustPassed += [int]$row.Groups[1].Value
-            if ([int]$row.Groups[2].Value -ne 0 -or [int]$row.Groups[3].Value -ne 0) { throw 'Rust tests failed or were ignored' }
-          }
-          if ($rustPassed -le 0) { throw 'Rust test log reports zero passed tests' }
-          "Rust tests: passed $rustPassed, failed 0, ignored 0" | Add-Content $env:GITHUB_STEP_SUMMARY
-          node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA --after-cargo
-          if ($LASTEXITCODE) { throw 'Tests changed candidate source' }
-      - name: Build managed Windows package from exact SHA
-        working-directory: source
-        shell: pwsh
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_BUILD_JOBS: "5"
-          NODE_OPTIONS: --max-old-space-size=8192
-        run: |
-          node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA
-          if ($LASTEXITCODE) { throw 'Candidate source changed before build' }
-          bun run portable:build --managed --offline --record-tree --output-name "upstream-$env:EXPECTED_SHA"
-          if ($LASTEXITCODE) { throw 'Managed Windows build failed' }
-          node ../checks/scripts/verify-tracked.mjs $env:EXPECTED_SHA --after-cargo
-          if ($LASTEXITCODE) { throw 'Build changed candidate source' }
-          bun ../checks/scripts/package-managed.ts "upstream-$env:EXPECTED_SHA" $env:EXPECTED_SHA
-          if ($LASTEXITCODE) { throw 'Managed package verification failed' }
+        run: ../checks/scripts/upstream-windows.ps1 -Mode strict
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -258,13 +183,21 @@ jobs:
           name: upstream-test-logs-${{ needs.validate-candidate.outputs.verified_sha }}
           path: |
             ${{ runner.temp }}/bun-tests.log
+            ${{ runner.temp }}/bun-tests.xml
             ${{ runner.temp }}/rust-tests.log
           if-no-files-found: error
           retention-days: 7
       - name: Upload managed package
+        if: success()
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          path: source/dist/upstream-${{ needs.validate-candidate.outputs.verified_sha }}.zip
+          path: source/dist/upstream-slim-test-${{ needs.validate-candidate.outputs.verified_sha }}.zip
           if-no-files-found: error
           retention-days: 7
+      - name: Report failure
+        if: failure()
+        run: |
+          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          Write-Host "::error title=Strict Slim failed::$run"
+          "Strict Slim failed - [run]($run)" | Add-Content $env:GITHUB_STEP_SUMMARY
