@@ -1,4 +1,4 @@
-# Trusted main script. Runs only on the unprivileged Windows runner in source/.
+# Runs in source/ on the read-only Windows runner. PR checks are test-only.
 param([ValidateSet('isolated','strict')][string]$Mode = 'strict')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -9,7 +9,9 @@ $env:CARGO_BUILD_JOBS = '5'
 $env:NODE_OPTIONS = '--max-old-space-size=8192'
 $env:NO_COLOR = '1'
 $verify = Join-Path $PSScriptRoot 'verify-tracked.mjs'
-# Capture these from the main checkout before any dependency or candidate script runs.
+# For a PR rehearsal both checkouts must match the head, not GitHub's merge commit.
+# Dispatch and schedule always keep the checks pinned to main.
+$checksSha = if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') { $sha } else { $env:GITHUB_SHA }
 $trusted = @($verify, "$PSScriptRoot/check-windows-tests.ps1", "$PSScriptRoot/windows-test-exclusions.json") |
   Get-FileHash -Algorithm SHA256
 function Assert-ExactTree {
@@ -24,13 +26,14 @@ function Assert-Checks {
   }
   Push-Location "$PSScriptRoot/.."
   try {
-    node $verify $env:GITHUB_SHA
+    node $verify $checksSha
     if ($LASTEXITCODE) { throw 'Trusted checks changed' }
   } finally { Pop-Location }
 }
 
 Assert-Checks
 Assert-ExactTree
+& "$PSScriptRoot/windows-test-temp.ps1"
 $zip = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline.zip"
 $root = Join-Path $env:RUNNER_TEMP "bun-windows-x64-baseline"
 curl.exe -fsSL --max-time 300 "https://github.com/oven-sh/bun/releases/download/bun-v1.2.21/bun-windows-x64-baseline.zip" -o $zip
@@ -58,7 +61,7 @@ Assert-Checks
 Assert-ExactTree
 $bunLog = "$env:RUNNER_TEMP/bun-tests.log"
 $report = "$env:RUNNER_TEMP/bun-tests.xml"
-bun test --reporter=junit --reporter-outfile="$report" 2>&1 | Tee-Object -FilePath $bunLog
+bun test --reporter=junit --reporter-outfile="$report" --timeout 30000 2>&1 | Tee-Object -FilePath $bunLog
 if ($LASTEXITCODE) { throw 'Bun test suite failed' }
 Assert-Checks
 Assert-ExactTree

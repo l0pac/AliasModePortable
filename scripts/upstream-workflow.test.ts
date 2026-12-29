@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const workflow = (name: string) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+const shell = Bun.which('pwsh') ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
 
 describe('upstream automation trust boundary', () => {
   test('local test workflow uploads a directly downloadable ZIP from the exact event commit', () => {
@@ -106,6 +107,54 @@ describe('upstream automation trust boundary', () => {
       expect(job).toContain('actions/runs/');
     }
   });
+
+  test('fork CI changes exercise the full isolated build at the PR head without publication', () => {
+    const source = workflow('isolated-windows-pr.yml');
+    expect(source).toContain('pull_request:\n    branches: [main]');
+    expect(source).toContain("github.repository == 'l0pac/AliasModePortable'");
+    expect(source).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+    expect(source).toContain("!startsWith(github.head_ref, 'upstream-import/')");
+    for (const path of ['.github/workflows/isolated-windows-pr.yml', '.github/workflows/portable.yml',
+      '.github/workflows/upstream-*.yml', 'scripts/upstream-*', 'scripts/windows-test-temp.ps1',
+      'scripts/check-windows-tests.ps1', 'scripts/windows-test-exclusions.json', 'scripts/verify-tracked.mjs']) {
+      expect(source).toContain('      - ' + path);
+    }
+    expect(source).toContain('permissions:\n  contents: read');
+    expect(source).toContain('runs-on: windows-2022');
+    expect(source).toContain('EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}');
+    for (const path of ['checks', 'source']) {
+      expect(source).toContain('ref: ${{ github.event.pull_request.head.sha }}\n          path: ' + path + '\n          persist-credentials: false');
+    }
+    expect(source).toContain('working-directory: source');
+    expect(source).toContain('../checks/scripts/upstream-windows.ps1 -Mode isolated');
+    expect(source).not.toMatch(/github\.sha|: write|secrets\.|persist-credentials: true|pull_request_target|workflow_dispatch|push:|git push|gh pr|upload-artifact|self-hosted|continue-on-error/);
+    const script = readFileSync(join(import.meta.dir, 'upstream-windows.ps1'), 'utf8');
+    expect(script).toContain("if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') { $sha } else { $env:GITHUB_SHA }");
+    expect(script).toContain('node $verify $checksSha');
+  });
+
+  test('Windows gates use a fresh physical runner directory and a bounded Bun timeout', () => {
+    const script = readFileSync(join(import.meta.dir, 'upstream-windows.ps1'), 'utf8');
+    const portable = workflow('portable.yml');
+    for (const source of [script, portable]) {
+      expect(source).toContain('windows-test-temp.ps1');
+      expect(source.indexOf('windows-test-temp.ps1')).toBeLessThan(source.indexOf('bun install --frozen-lockfile'));
+    }
+    expect(script).toMatch(/bun test --reporter=junit .*--timeout 30000 /);
+    expect(portable).toContain('"TEMP=$env:TEMP", "TMP=$env:TMP", "TMPDIR=$env:TMPDIR" | Add-Content $env:GITHUB_ENV');
+    expect(portable.match(/bun test --timeout 30000 /g)).toHaveLength(3);
+    const root = mkdtempSync(join(tmpdir(), 'runner temp-'));
+    try {
+      const probe = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command',
+        '& ./scripts/windows-test-temp.ps1; if (!$?) { exit 1 }; $env:TEMP, $env:TMP, $env:TMPDIR | ConvertTo-Json -Compress'],
+        { windowsHide: true, encoding: 'utf8', cwd: join(import.meta.dir, '..'), env: { ...process.env, RUNNER_TEMP: root } });
+      expect(probe.status, probe.stderr).toBe(0);
+      const paths = JSON.parse(probe.stdout);
+      const physical = realpathSync.native(paths[0]);
+      expect(paths).toEqual([physical, physical, physical]);
+      expect(dirname(physical)).toBe(realpathSync.native(root));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30000);
 
   test('both Windows gates verify the baseline, run the full suite and smoke the extracted Slim ZIP', () => {
     const script = readFileSync(new URL('./upstream-windows.ps1', import.meta.url), 'utf8');
@@ -221,7 +270,6 @@ describe('upstream automation trust boundary', () => {
       for (const {file, name} of skipped) rows.push(`<testcase file="${file}" name="${name}"><skipped/></testcase>`);
       writeFileSync(report, `<testsuites tests="${rows.length}" failures="0" skipped="${skipped.length}"><testsuite><testsuite>${rows.join('')}</testsuite></testsuite></testsuites>`);
       writeFileSync(log, `${passed.length} pass\n${skipped.length} skip\n0 fail\n${suffix}`);
-      const shell = Bun.which('pwsh') ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
       return spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Report', report, '-Log', log, '-Mode', mode],
         { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
     };
