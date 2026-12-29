@@ -1,9 +1,13 @@
 # Проверка лицензий тестового Windows ZIP
 
-Сборка добавляет уведомления в `sets/<id>/app/playwright/licenses`.
-В Slim сохраняются скрипты, данные и зависимости приложения из npm.
-Bun и Node скачиваются при первом запуске. Их бинарники не входят в ZIP.
-Общий набор текстов включает уведомления и для внешних компонентов.
+Полная и Slim сборки добавляют общие уведомления в
+`sets/<id>/app/playwright/licenses`. Slim содержит скрипты, данные и
+зависимости приложения из npm, но не содержит встроенные Bun или Node,
+движок Firefox либо дополнение uBlock Origin. Bun и Node скачиваются и
+проверяются при первом запуске по закреплённым хэшам из
+`src-tauri/src/slim.rs`. Тексты для компонентов полной сборки остаются в
+общем каталоге уведомлений и сами по себе не означают, что эти компоненты
+поставляются в Slim.
 Для Slim сверяйте метаданные Cargo с флагом `--features managed-portable-slim`.
 Уведомления входят в контрольную сумму дерева. Упаковщик проверяет их до
 упаковки и после распаковки. Это техническая проверка, без присвоения прав.
@@ -11,8 +15,8 @@ Bun и Node скачиваются при первом запуске. Их би
 ## Как повторить проверку
 
 - Сопоставьте имя и полный SHA с `fork-release.json`, затем пройдите шаги
-  сборки из [MANAGED.md](MANAGED.md). Используйте Rust 1.89.0 MSVC x64,
-  Bun 1.2.21 baseline и чистую установку из bun.lock. Для автономного режима
+  сборки из [MANAGED.md](MANAGED.md). Для полной сборки используйте Rust
+  1.89.0 MSVC x64, Bun 1.2.21 baseline и чистую установку из bun.lock. Для автономного режима
   нужны также зависимости команды `cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml --features managed-portable --filter-platform x86_64-pc-windows-msvc --offline`.
 - В [SOURCES.txt](notices/SOURCES.txt) указаны версии, исходники и изменения.
   В [sources.json](notices/sources.json) указаны адрес и SHA-256 каждого
@@ -20,22 +24,27 @@ Bun и Node скачиваются при первом запуске. Их би
   Для фрагмента с номерами строк берите комментарий по закрывающий `*/`.
   Из оптимизированных omni.ja берите содержимое указанной записи, включая
   обе страницы about:license. В ZIP Node проверьте одновременно LICENSE
-  и node.exe. Для Bun проверьте ревизию и cmake/tools/SetupWebKit.cmake.
-- Для Firefox сверяйте тег r2 с [сборкой движка](https://github.com/aliasmode/aliasmode-firefox/actions/runs/48833566269).
+  и node.exe. Для полной сборки проверьте Bun, его ревизию и
+  cmake/tools/SetupWebKit.cmake. Для Slim сверьте хэши архивов и извлечённых
+  Bun и Node в `src-tauri/src/slim.rs`, а также хэши Slim assets и JS-бандлов,
+  встраиваемые сборкой.
+- Для полной сборки сверяйте Firefox тег r2 с
+  [сборкой движка](https://github.com/aliasmode/aliasmode-firefox/actions/runs/48833566269).
   Хеш списка всех файлов в `checkNoticeInputs` получен из закреплённого ZIP
   по отсортированным именам с разделителем /, для каждой строки берутся
   шестнадцатеричный SHA-256 в нижнем регистре, два пробела, имя и LF.
-  В uBO сравните файлы с XPI из `ubo-ubo.json.txt` и отдельно примените
+  В полной сборке uBO сравните файлы с XPI из `ubo-ubo.json.txt` и отдельно примените
   замену из `freeze_lists` к исходному js/background.js.
 - В `components.json` сопоставьте записи с выводом Cargo и с обеими
   папками node_modules. Сверьте каждый указанный текст с оригиналом и
   SHA-256 в имени файла. Повторные версии и разные области учтены отдельно.
-  Вложенные уведомления uBO сохранены вместе с расширением. Для проверки
+  Вложенные уведомления uBO относятся к полной сборке. Для проверки
   происхождения camoufox-js см. [npm provenance](https://registry.npmjs.org/-/npm/v1/attestations/camoufox-js@0.12.0).
 
 ## До публичного распространения
 
-1. Для статической линковки [Bun](https://github.com/oven-sh/bun/blob/bun-v1.2.21/LICENSE.md)
+1. Только для полной сборки: для статической линковки
+   [Bun](https://github.com/oven-sh/bun/blob/bun-v1.2.21/LICENSE.md)
    с JavaScriptCore и других применимых LGPL-компонентов требуется
    отдельно проверить [условия раздела 6](https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html#section6)
    и обеспечить реальную возможность пересборки с изменённой библиотекой.

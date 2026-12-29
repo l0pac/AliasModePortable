@@ -14,7 +14,7 @@ The speech voice and media device data in firefox-data/ comes from Camoufox,
 Copyright (c) 2024-2026 daijro and the Camoufox contributors, licensed under the
 MIT License. The full license text is in firefox-data/LICENSE.
 
-Windows managed portable builds include Node.js 22.23.2, Bun 1.2.21 with
+Full Windows managed portable builds include Node.js 22.23.2, Bun 1.2.21 with
 JavaScriptCore/WebKit, AliasMode Firefox 159.0-beta.43 r2 (MPL-2.0),
 uBlock Origin 1.75.4 with the upstream engine's modified filter update default,
 and third-party Rust and JavaScript components. In each managed set see
