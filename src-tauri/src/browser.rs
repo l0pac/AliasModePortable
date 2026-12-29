@@ -137,7 +137,11 @@ pub fn deferred_firefox_runtime(data_dir: &Path) -> Result<FirefoxRuntime, Strin
         return Err("packaged AliasMode Firefox metadata is not approved".to_owned());
     }
     Ok(FirefoxRuntime {
-        executable: data_dir.join("runtimes").join("browser").join("firefox-pending").join(&metadata.firefox.executable),
+        executable: data_dir
+            .join("runtimes")
+            .join("browser")
+            .join("firefox-pending")
+            .join(&metadata.firefox.executable),
         sha256: metadata.firefox.sha256,
     })
 }
