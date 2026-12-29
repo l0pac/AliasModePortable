@@ -143,6 +143,7 @@ export interface AppModeConfig {
   localAnalytics: boolean;
   /** The user hid the Services page from the sidebar. */
   servicesHidden?: boolean;
+  ipCheckOff?: boolean;
   restartRequired?: boolean;
   legacyRemote?: boolean;
   /** Set when this host runs every Chromium profile on one runtime, so there is no version to choose. */
@@ -194,6 +195,17 @@ export async function fetchServices(): Promise<ServicesResult> {
   return body as ServicesResult;
 }
 
+export async function saveIpCheckOff(off: boolean): Promise<void> {
+  const path = "/ui/api/ip-check";
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ off }),
+  });
+  const body = await apiJson(response, path);
+  if (!response.ok || body.ok !== true) throw new Error(body.error || "Could not save the IP check setting");
+}
+
 export async function saveServicesHidden(hidden: boolean): Promise<void> {
   const path = "/ui/api/services/visibility";
   const response = await fetch(path, {
@@ -203,6 +215,22 @@ export async function saveServicesHidden(hidden: boolean): Promise<void> {
   });
   const body = await apiJson(response, path);
   if (!response.ok || body.ok !== true) throw new Error(body.error || "Could not save the Services setting");
+}
+
+export interface LocalApiKeySettings {
+  required: boolean;
+  key?: string;
+}
+
+/** Reads the Local API key setting; with a change, saves it first. */
+export async function localApiKeySettings(change?: { required: boolean } | { newKey: true }): Promise<LocalApiKeySettings> {
+  const path = "/ui/api/local-api-key";
+  const response = await fetch(path, change
+    ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }
+    : { cache: "no-store" });
+  const body = await apiJson(response, path);
+  if (!response.ok || body.ok !== true) throw new Error(body.error || "Local API key request failed");
+  return { required: body.required === true, key: body.key };
 }
 
 export async function selectAppMode(mode: "local" | "cloud"): Promise<any> {
@@ -626,6 +654,25 @@ export async function restartProfile(id: string): Promise<any> {
   const opened = await openProfile(id);
   return opened?.ok === false || opened?.warning ? opened : closed;
 }
+export interface SyncState { leader: string; followers: { id: string; missed: number; reason?: string }[] }
+
+async function synchronizer(method: "GET" | "POST" | "DELETE", body?: unknown): Promise<SyncState | null> {
+  const path = "/ui/api/synchronizer";
+  const r = await fetch(path, method === "GET" ? undefined : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const value = await apiJson(r, path);
+  if (!value.ok) throw new Error(value.error);
+  return value.sync ?? null;
+}
+export const fetchSync = () => synchronizer("GET");
+export const startSync = (leader: string, followers: string[]) => synchronizer("POST", { leader, followers });
+export async function arrangeSync(body: { native: true } | { area: { left: number; top: number; width: number; height: number } }): Promise<number[]> {
+  const path = "/ui/api/synchronizer/arrange";
+  const value = await apiJson(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), path);
+  if (!value.ok) throw new Error(value.error);
+  return value.pids ?? [];
+}
+export const stopSync = () => synchronizer("DELETE");
+
 export const raiseProfile = (id: string) => post(`/ui/api/profiles/${encodeURIComponent(id)}/raise`);
 /** Delete a profile's cookies, logins and history and give it a new fingerprint. An open profile opens again. */
 export async function newProfileIdentity(id: string): Promise<any> {
@@ -643,7 +690,8 @@ export const restoreParkedSession = (id: string) =>
 export const importInbox = () => post("/ui/api/import");
 
 // ---- Extensions registry ----------------------------------------------------
-export interface Extension { id: string; name: string; engine: "chromium" | "firefox"; }
+/** `controlsProxy`: asks for the proxy permission. `onProxy`: a profile with a proxy on this computer uses it. */
+export interface Extension { id: string; name: string; engine: "chromium" | "firefox"; controlsProxy?: boolean; onProxy?: boolean; }
 /** Firefox add-on IDs are `name@domain` or `{uuid}`; Chrome IDs never contain `@` or braces. */
 export const extensionEngine = (id: string): Extension["engine"] => /@|^\{.*\}$/.test(id) ? "firefox" : "chromium";
 export async function fetchExtensions(): Promise<Extension[]> {

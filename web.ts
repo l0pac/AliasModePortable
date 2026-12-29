@@ -35,6 +35,7 @@ import {
 import { handleUiRequest, type UiHealthMetadata } from "./ui.ts";
 import { ScriptLibrary, ScriptSupervisor, prefetchPythonFor } from "./scripts.ts";
 import { Scheduler } from "./scheduler.ts";
+import { Synchronizer } from "./synchronizer.ts";
 import { AgentRunner, InProcessToolSession, McpHelperSession, cloudChat, ownModelChat, ownModelList, spawnMcpHelper } from "./agent-runner.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { PythonRuntime } from "./python-runtime.ts";
@@ -45,6 +46,7 @@ import { decodePortableProfile } from "./portable-profile.ts";
 import { localeAfterProxyExit } from "./profile-locale.ts";
 import { proxyUrl } from "./proxy.ts";
 import { CloudProfileEditor } from "./cloud-profile-editor.ts";
+import { localApiKeyRejection } from "./local-api-key.ts";
 import {
   AGENT_CONTROL_MAX_MESSAGE_BYTES,
   AGENT_CONTROL_PATH,
@@ -76,8 +78,8 @@ export interface DashboardServerOptions {
   mcpTunnel?: McpTunnelLifecycle;
   port?: number;
   /**
-   * Bind address. Loopback only by default — the dashboard and API are
-   * unauthenticated and can start/stop browsers, so they must not be reachable
+   * Bind address. Loopback only by default — the dashboard is unauthenticated
+   * (the API's key is optional) and can start/stop browsers, so it must not be reachable
    * from other hosts. Remote access is Phase B (VPS behind Tailscale + auth).
    */
   hostname?: string;
@@ -266,6 +268,8 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
       fetch: async (req, server) => {
         const health = automationHealthResponse(req, server.requestIP(req)?.address, opts.remote);
         if (health) return health;
+        const rejected = localApiKeyRejection(req, opts.paths?.localApiKey);
+        if (rejected) return rejected;
         return dispatchWithLifecycleAdmission(req, admission, async () => {
           const cloudError = cloudAutomationError(req, opts);
           if (cloudError) return cloudError;
@@ -283,7 +287,8 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
   }
 }
 
-export function serveDesktopAutomationApi(opts: Omit<DashboardServerOptions, "hostname" | "port">) {
+// `paths` is required so this listener cannot miss the user's Local API key.
+export function serveDesktopAutomationApi(opts: Omit<DashboardServerOptions, "hostname" | "port"> & { paths: StatePaths }) {
   try {
     return serveAutomationApi({ ...opts, port: defaultAutomationPort });
   } catch {
@@ -321,6 +326,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
   const automationOpts = { ...opts, scriptBusy };
   const scheduler = library && runner ? new Scheduler({ root: opts.paths!.root, runner, scope: () => library.scope(), isOpen: opts.remote ? undefined : (id) => launcher.certifiedActive(id), log }) : undefined;
   scheduler?.start();
+  const synchronizer = new Synchronizer({ launch: (id) => store.getLaunch(id), log });
   const scripts = library && agentNonce && runner ? { library, nonce: agentNonce, python, runner, scheduler } : undefined;
   // The hub and the in-process host share this object, so they see the runner set here.
   if (scripts) agentControlDeps.scripts = scripts;
@@ -438,6 +444,8 @@ export function serveDashboard(opts: DashboardServerOptions) {
       // bound beyond loopback, this ingestion route remains local-only.
       const health = automationHealthResponse(req, server.requestIP(req)?.address, opts.remote);
       if (health) return health;
+      const rejected = localApiKeyRejection(req, opts.paths?.localApiKey);
+      if (rejected) return rejected;
       if (opts.cloudBrowser && req.method === "POST" && reqUrl.pathname === "/ui/api/profiles/update-file") {
         // A large batch must retain its result connection until all Cloud writes finish.
         server.timeout(req, 0);
@@ -457,6 +465,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
           health: opts.health,
           scripts,
           agent,
+          synchronizer,
           runtimeMode,
         });
         if (ui) return ui;
@@ -473,6 +482,6 @@ export function serveDashboard(opts: DashboardServerOptions) {
   log(`dashboard + API on http://${hostname}:${server.port}  (UI at /, AliasMode Local API under /api; AdsPower-compatible)`);
   return Object.assign(server, {
     scriptBusy,
-    stopScripts: () => Promise.all([scheduler ? scheduler.shutdown() : scripts?.runner.shutdown(), agent?.shutdown()]).then(() => {}),
+    stopScripts: () => Promise.all([scheduler ? scheduler.shutdown() : scripts?.runner.shutdown(), agent?.shutdown(), synchronizer.stop()]).then(() => {}),
   });
 }

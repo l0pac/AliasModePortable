@@ -35,13 +35,14 @@ import type { CookieRecord, LaunchInfo, LaunchPersona, Profile, ProxySpec } from
 import { cookiesForEngine } from "./parse.ts";
 import type { ProfileStore } from "./store.ts";
 import { lookupProxyExitLocation, profileGeolocation, type ExitLocation, type ProfileGeolocation } from "./geoip.ts";
+import { proxyId } from "./proxy-pool.ts";
 import { canonicalTimezone, localeAfterProxyExit } from "./profile-locale.ts";
 import type { AutofillBridge } from "./autofill-bridge.ts";
 import { AUTOFILL_EXTENSION_REVISION, autofillExtensionDir } from "./autofill-extension.ts";
 import { extensionNeedsDeveloperMode, isFirefoxAddonId } from "./extensions.ts";
 import { allocatePort, closedLoopbackPorts } from "./ports.ts";
 import {
-  chromiumHasExitSwitches, chromiumMediaArgs, DEFAULT_WINDOW_HEIGHT_SCALE, DEFAULT_WINDOW_WIDTH_SCALE, deriveFingerprintFlags, isMobileUserAgent, launchWindowSize,
+  chromiumHasExitSwitches, chromiumMediaArgs, deriveFingerprintFlags, isMobileUserAgent, launchWindow,
   platformFromUA, proxyServerFlag,
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
@@ -69,7 +70,7 @@ import {
 import { renameWhenUnlocked, sha256FileCached, windowsSystemTool } from "./browser-install.ts";
 import { installPortableFirefox } from "./firefox-install.ts";
 import { physicalPath } from "./portable/layout.ts";
-import { chromiumTextBucketArgs, firefoxTextBucketPrefs, textBucket, writeTextBucketFontconfig } from "./real-variation.ts";
+import { chromiumTextBucketArgs, chromiumTextCurveArgs, firefoxTextBucketPrefs, textBucket, writeTextBucketFontconfig } from "./real-variation.ts";
 import type { EngineKind } from "./software-host.ts";
 import { slimPortableBuild } from "./paths.ts";
 import {
@@ -80,6 +81,7 @@ import {
   ALIASMODE_CHROMIUM_WINDOW_LABEL,
   chromiumComponentsDir,
   chromiumDeviceScale,
+  chromiumNoise,
   cloakBrowserExecutableSha256,
   ensureAliasmodeChromium,
   ensureCloakBrowser,
@@ -279,7 +281,6 @@ const PREFLIGHT_GUIDANCE = {
   firefox_fonts_download: "The fonts for this profile's operating system could not be downloaded. Check your internet connection, then open the profile again.",
   cloakbrowser_download: "CloakBrowser could not be downloaded. Check your internet connection, then open the profile again.",
   chromium155_host: "AliasMode Chromium requires Windows x64, macOS, or Linux x64.",
-  chromium155_macos_on_windows: "AliasMode Chromium cannot open a macOS profile on Windows. Open it on a Mac, or set its operating system to Windows.",
   chromium_sandbox: "This Linux computer blocks the Chrome sandbox. Run the AliasMode install command again. It asks for your password once to allow Chrome.",
   chromium155_download: "AliasMode Chromium could not be downloaded. Check your internet connection, then open the profile again.",
   stored_identity: "The saved browser launch does not match this profile's current identity. Close the existing browser, then reopen the profile.",
@@ -377,6 +378,16 @@ export type SpawnFn = (binary: string, args: string[], env?: Record<string, stri
 export const ALIASMODE_CHROMIUM_ENV: Readonly<Record<string, string>> = {
   GOOGLE_API_KEY: "no", GOOGLE_DEFAULT_CLIENT_ID: "no", GOOGLE_DEFAULT_CLIENT_SECRET: "no",
 };
+/**
+ * The TZ of a profile's browser on Linux and macOS: the profile's zone. The engines give page scripts
+ * that zone, but the times the browser makes with the C library follow TZ (document.lastModified, say).
+ * Windows has no such variable. Undefined for a zone this computer has no file of: the C library would
+ * then use UTC.
+ */
+export function browserTimezone(timezone: string | undefined, platform: NodeJS.Platform, exists: (path: string) => boolean = existsSync): string | undefined {
+  const zone = canonicalTimezone(timezone);
+  return platform !== "win32" && zone && exists(`/usr/share/zoneinfo/${zone}`) ? zone : undefined;
+}
 export type FetchFn = (url: string) => Promise<{ ok: boolean; json(): Promise<any> }>;
 export type LaunchNavigator = (ws: string, urls: string[], replacePages?: boolean) => Promise<void>;
 export interface BrowserProcessIdentity {
@@ -587,14 +598,6 @@ export interface LauncherOptions {
   portProbe?: (port: number) => boolean;
   /** Ephemeral chrome flags forwarded onto every launch (e.g. ownership marker). */
   baseArgs?: string[];
-  /**
-   * Launched window size as fractions of the profile's screen resolution
-   * (each 0.2–1.0). Defaults: width 0.65, height 0.9 → a ~two-thirds-width window
-   * so several profiles sit side by side. Only affects the OS window, never the
-   * spoofed screen size (that comes from --fingerprint-screen-*).
-   */
-  windowWidthScale?: number;
-  windowHeightScale?: number;
   spawn?: SpawnFn;
   fetch?: FetchFn;
   ensureCookies?: CookieEnsurer;
@@ -724,6 +727,8 @@ export interface LaunchStartResult {
   nativeSessionRestored?: boolean;
   /** True when this fresh Chromium launch opened its own last on-disk session, cookies included. */
   nativeSessionLoaded?: boolean;
+  /** Set when AliasMode opened the saved tabs of a stored session. */
+  restoredTabs?: boolean;
   /** True when the browser was already running and this call only attached to it. */
   reattached?: boolean;
   /** Set when the browser opened anyway, but the user should know something. */
@@ -970,15 +975,13 @@ export class Launcher {
   private verifiedBinaryCache?: { key: string; path: string; sha256: string };
   private binaryVerificationInFlight?: {
     key: string;
-    promise: Promise<{ key: string; path: string; sha256: string }>;
+    promise: Promise<{ path: string; sha256: string }>;
   };
   private dataRoot: string;
   private headless: boolean;
   private portRange: { start: number; end: number };
   private portProbeFn?: (port: number) => boolean;
   private baseArgs: string[];
-  private windowWidthScale: number;
-  private windowHeightScale: number;
   private spawnFn: SpawnFn;
   private fetchFn: FetchFn;
   private ensureCookiesFn: CookieEnsurer;
@@ -1097,9 +1100,6 @@ export class Launcher {
     this.portRange = opts.portRange ?? { start: 9333, end: 9999 };
     this.portProbeFn = opts.portProbe;
     this.baseArgs = opts.baseArgs ?? [];
-    // Clamp to a sane range so a stray config can't produce a 0-size or oversized window.
-    this.windowWidthScale = Math.min(1.0, Math.max(0.2, opts.windowWidthScale ?? DEFAULT_WINDOW_WIDTH_SCALE));
-    this.windowHeightScale = Math.min(1.0, Math.max(0.2, opts.windowHeightScale ?? DEFAULT_WINDOW_HEIGHT_SCALE));
     // Wrapped in an arrow so the helper's diagnostics reach THIS launcher's log
     // (this.log is assigned below; the call happens long after construction).
     this.spawnFn = opts.spawn
@@ -1321,7 +1321,11 @@ export class Launcher {
   }
 
   /** Hash and canonicalize the exact executable before every fresh generation. */
-  private async verifyConfiguredBinary(forceHash = false, engine: BinaryKind = "chromium"): Promise<{ path: string; sha256: string }> {
+  private async verifyConfiguredBinary(
+    forceHash = false,
+    engine: BinaryKind = "chromium",
+    readAgain = true,
+  ): Promise<{ path: string; sha256: string }> {
     if (engine === "firefox" && this.portableSlim) {
       try {
         this.portableFirefoxInstall ??= this.ensurePortableFirefoxFn(this.chromiumRuntimeRoot);
@@ -1371,7 +1375,7 @@ export class Launcher {
     if (!forceHash && this.verifiedBinaryCache?.key === key) return this.verifiedBinaryCache;
     if (!forceHash && this.binaryVerificationInFlight?.key === key) return this.binaryVerificationInFlight.promise;
 
-    let promise!: Promise<{ key: string; path: string; sha256: string }>;
+    let promise!: Promise<{ path: string; sha256: string }>;
     promise = sha256FileCached(path)
       .then((actual) => {
         // Detect an updater replacing the executable while it is being read.
@@ -1393,6 +1397,8 @@ export class Launcher {
         }
         const finalKey = [expected, finalPath, finalStat.dev, finalStat.ino, finalStat.size, finalStat.mtimeMs, finalStat.ctimeMs].join(":");
         if (finalPath !== path || finalKey !== key || !finalStat.isFile()) {
+          // macOS updates the ctime of a new app's unchanged executable shortly after its first starts.
+          if (readAgain) return this.verifyConfiguredBinary(true, engine, false);
           throw new Error("approved CloakBrowser binary changed while it was being verified; refusing to launch");
         }
         if (actual !== expected) {
@@ -1426,7 +1432,8 @@ export class Launcher {
       binarySha256,
       host: [this.hostPlatform, this.hostArch],
       headless,
-      windowScale: [this.windowWidthScale, this.windowHeightScale],
+      // Fixed, so a browser that an earlier version of the app started is still recognised.
+      windowScale: [0.65, 0.9],
       ua: profile.ua,
       platform: profile.platform,
       proxy: profile.proxy,
@@ -1519,11 +1526,6 @@ export class Launcher {
     if (profile.chromiumRuntime && !supportsChromium155Host(this.hostPlatform, this.hostArch)) {
       throw new BrowserLaunchError("preflight", "chromium155_host");
     }
-    // The engine gives its child processes a macOS identity on a command line longer than Windows
-    // allows (32,767 characters), and the browser stops at once ("GPU process isn't usable").
-    if (profile.chromiumRuntime && this.hostPlatform === "win32" && (profile.platformOs || platformFromUA(profile.ua)) === "macos") {
-      throw new BrowserLaunchError("preflight", "chromium155_macos_on_windows");
-    }
     if (isMobileUserAgent(profile.ua)) {
       throw new BrowserLaunchError("preflight", "persona_mobile");
     }
@@ -1578,24 +1580,19 @@ export class Launcher {
   ): string[] {
     const { chromeArgs } = splitLaunchUrls(launchArgs);
     const forwardedArgs = validateForwardedLaunchArgs(chromeArgs);
-    // Open the window at a FRACTION of the profile's resolution (default: 65% width,
-    // 90% height → a tall, narrow window so the operator can line several profiles up
-    // side by side instead of each browser filling the display. This is only the OS
-    // window size — the spoofed screen.width/height come from --fingerprint-screen-*
-    // above, so it doesn't change the fingerprint (it just looks like a normal
-    // non-maximized window, which real users have). The WIDTH floor (800) stops a profile
-    // that drew a small seed resolution (e.g. 1366 -> 683px) from opening as an unusable sliver.
-    // Chromium 155 on a scaled Windows display measures both in CSS pixels; see pageScreen.
+    // Each profile opens in its own window size and place (launchWindow); the screen its pages read
+    // comes from --fingerprint-screen-*. Chromium 155 on a scaled Windows display measures both in
+    // CSS pixels; see pageScreen.
     const screen = this.pageScreen(profile);
     const timezone = canonicalTimezone(profile.timezone);
     const fingerprintProfile = timezone !== screen.timezone ? { ...screen, timezone } : screen;
-    const [winW, winH] = launchWindowSize(screen.screenWidth, screen.screenHeight, this.windowWidthScale, this.windowHeightScale);
+    const window = launchWindow(screen, profile.platformOs || platformFromUA(profile.ua) || hostPersonaOs(this.hostPlatform), this.displayAvail(profile));
     const args = [
       `--remote-debugging-port=${port}`,
       `--remote-debugging-address=127.0.0.1`,
       `--user-data-dir=${userDataDir}`,
-      `--window-size=${winW},${winH}`,
-      `--window-position=0,0`,
+      `--window-size=${window.width},${window.height}`,
+      `--window-position=${window.left},${window.top}`,
       `--no-first-run`,
       `--no-default-browser-check`,
       // Profiles open in dark mode: Chromium draws its own UI dark and answers prefers-color-scheme
@@ -1614,9 +1611,10 @@ export class Launcher {
       // and across thousands of Cloud profiles that reached 166 GB on one operator's
       // machine. Cookies/site data are separate stores; this only trims asset caching.
       `--disk-cache-size=${20 * 1024 * 1024}`,
-      ...deriveFingerprintFlags(fingerprintProfile, undefined, softwareHost),
-      // On a computer that draws in software, the profile's Windows text bucket (real-variation.ts).
-      ...(softwareHost && this.hostPlatform === "win32" ? chromiumTextBucketArgs(textBucket(profile.fingerprintSeed, "windows")) : []),
+      ...deriveFingerprintFlags(fingerprintProfile, undefined, softwareHost, chromiumNoise(this.hostPlatform)),
+      // How this profile draws text on Windows; on a computer that draws in software, its text bucket (real-variation.ts).
+      ...(this.hostPlatform !== "win32" || !profile.chromiumRuntime ? []
+        : softwareHost ? chromiumTextBucketArgs(textBucket(profile.fingerprintSeed, "windows")) : chromiumTextCurveArgs(profile.fingerprintSeed)),
       // Only profiles made with the engine's second media device table; the rest keep their devices.
       ...chromiumMediaArgs(profile, this.hostPlatform),
     ];
@@ -1634,12 +1632,9 @@ export class Launcher {
     // Chrome blocks WebGL on a Windows computer with no graphics card, and in most remote desktop
     // sessions. Chromium 155 then shows no card at all. With the blocklist ignored, it shows the
     // card that the profile seed selects, with WebGL 2 and WebGPU to match.
-    if (this.hostPlatform === "win32" && profile.chromiumRuntime) args.push("--ignore-gpu-blocklist");
-    // On the Basic Render Driver stock Chrome has WebGL but draws 2D canvas on the CPU; without the
-    // blocklist the engine would draw it on the GPU, with other pixels (measured 2026-12-11).
-    if (this.hostPlatform === "win32" && profile.chromiumRuntime && softwareHost) {
-      args.push("--disable-accelerated-2d-canvas", "--disable-gpu-rasterization");
-    }
+    // A profile that shows this computer's software drawing keeps the blocklist, as stock Chrome does:
+    // no WebGPU adapter, no WebGL timer, no context for a page that refuses slow drawing.
+    if (this.hostPlatform === "win32" && profile.chromiumRuntime && !softwareHost) args.push("--ignore-gpu-blocklist");
     // Chromium 155 draws pages at this scale. Without it, Windows stretches pages drawn at 100%
     // on a 125% or 150% display and they look blurry. A build without the host-scale patch
     // still draws at the profile's 100%, so it gets 1.
@@ -1720,10 +1715,18 @@ export class Launcher {
     // --disable-features, so a forwarded one joins this list.
     const disableFeatures = "--disable-features=";
     if (profile.chromiumRuntime) {
-      const features = ["DeviceBoundSessions", "EnableBoundSessionCredentials"];
-      // Stock Chrome on a Linux computer that draws in software has no WebGL: it no longer falls back
-      // to SwiftShader for pages. The engine keeps that fallback unless this feature is off.
-      if (softwareHost && this.hostPlatform === "linux") features.push("AllowSwiftShaderFallback");
+      // Chrome refuses a certificate that is in no public log. Chromium's source turns that check on only in
+      // Google's own build, so a page could tell the two apart by one server with such a certificate.
+      // Built-in AI answers as Chrome does on a computer that cannot run its model, so a click on a page never
+      // downloads gigabytes through the profile's proxy. All three AI parts belong together: without the class
+      // "none" or with the processor path on, Chrome downloads the model.
+      args.push("--enable-features=CertificateTransparencyAskBeforeEnabling,OnDeviceAiDefaultEnabled,"
+        + "OnDeviceModelPerformanceParams:compatible_on_device_performance_classes/none");
+      const features = ["DeviceBoundSessions", "EnableBoundSessionCredentials", "OnDeviceModelCpuBackend"];
+      // Stock Chrome on a computer that draws in software no longer falls back to SwiftShader for pages:
+      // on Linux it has no WebGL, on Windows it draws WebGL with Microsoft's Basic Render Driver. The
+      // engine keeps that fallback, which leaves Windows without WebGL, unless this feature is off.
+      if (softwareHost) features.push("AllowSwiftShaderFallback");
       for (const arg of forwardedArgs) if (arg.startsWith(disableFeatures)) features.push(arg.slice(disableFeatures.length));
       args.push(`${disableFeatures}${features.join(",")}`);
       // A Google web login also signs Chromium 155 itself in (Dice). The build has no OAuth client,
@@ -1788,6 +1791,13 @@ export class Launcher {
     return { ...profile, screenWidth: Math.round(profile.screenWidth / scale), screenHeight: Math.round(profile.screenHeight / scale) };
   }
 
+  /** The display's available area in the CSS pixels of a Chromium launch; hostAvail has the display's own. */
+  private displayAvail(profile: Profile): { width: number; height: number } | null {
+    if (!this.hostAvail || this.hostPlatform !== "win32") return this.hostAvail;
+    const scale = this.hostScale / this.deviceScale(profile);
+    return { width: Math.floor(this.hostAvail.width * scale), height: Math.floor(this.hostAvail.height * scale) };
+  }
+
   /**
    * AliasMode's own Chromium 155 builds show --fingerprint-webrtc-ip behind the HTTP proxy they always get.
    */
@@ -1803,8 +1813,10 @@ export class Launcher {
   private startWindowFit(profile: Profile, ws: string, sample: FingerprintSample | null): void {
     const profileId = profile.id;
     this.windowFits.get(profileId)?.stop();
-    const fit = this.watchWindowFitFn!(ws, claimedScreenArea(this.pageScreen(profile), sample), {
+    const claimed = this.pageScreen(profile);
+    const fit = this.watchWindowFitFn!(ws, claimedScreenArea(claimed, sample), {
       scale: this.deviceScale(profile),
+      screen: { width: claimed.screenWidth, height: claimed.screenHeight },
       log: (msg) => this.log(`${profileId}: ${msg}`),
       onClose: () => { if (this.windowFits.get(profileId) === fit) this.windowFits.delete(profileId); },
     });
@@ -2283,6 +2295,10 @@ export class Launcher {
     // never shows, and a timezone that is still this computer's would show next to the proxy's IP.
     // A slow lookup gets more time through the proxy; a failed one is asked again after a minute.
     if ((needsExitIp && !exit?.ip) || (needsExitTimezone && !exit?.timezone)) exit = await cancel.race(lookupExit());
+    if (proxy && exit?.country) {
+      this.store.noteProxyExit(proxyId(proxy), exit);
+      this.store.setProxyCheckProfile(profileId, proxyId(proxy));
+    }
     const exitTimezone = exit?.timezone ? canonicalTimezone(exit.timezone) : "";
     if (exitTimezone && exitTimezone !== savedTimezone && !profile.timezoneManual) {
       const unchanged = this.requireUnchangedProfile(profileId, profileSnapshot, "proxy exit lookup");
@@ -2313,6 +2329,7 @@ export class Launcher {
       verifiedBinary = await cancel.race(earlyBinary ?? this.verifyConfiguredBinary(false, binaryKind(profile)));
     } catch (error) {
       if (error instanceof BrowserLaunchError || error instanceof LaunchCancelled) throw error;
+      this.log(`${profileId}: browser file check failed: ${error instanceof Error ? error.message : String(error)}`);
       throw new BrowserLaunchError("binary_verification");
     }
     const launchBinaryPath = verifiedBinary.path;
@@ -2475,11 +2492,14 @@ export class Launcher {
       this.store.recordLaunch(provisionalLaunch);
       this.autofill?.install(provisionalLaunch);
       spawnAttempted = true;
+      const timezone = browserTimezone(profile.timezone, this.hostPlatform);
       try {
         proc = this.spawnFn(
           spawnVerifiedBinary.path,
           args,
-          profile.chromiumRuntime ? { ...ALIASMODE_CHROMIUM_ENV, ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) } : undefined,
+          profile.chromiumRuntime
+            ? { ...ALIASMODE_CHROMIUM_ENV, ...(timezone ? { TZ: timezone } : {}), ...(fontconfigFile ? { FONTCONFIG_FILE: fontconfigFile } : {}) }
+            : undefined,
         );
       } catch {
         throw new BrowserLaunchError("process_spawn");
@@ -2712,7 +2732,11 @@ export class Launcher {
       if (profile.chromiumRuntime && !headless && this.watchWindowFitFn) {
         this.startWindowFit(profile, ws, sample);
       }
-      return { ws, port, nativeSessionRestored, ...(restoreLastSession ? { nativeSessionLoaded: true } : {}) };
+      return {
+        ws, port, nativeSessionRestored,
+        ...(restoreLastSession ? { nativeSessionLoaded: true } : {}),
+        ...(pendingSession && bundleTabUrls(pendingSession).length ? { restoredTabs: true } : {}),
+      };
     } catch (err) {
       // Roll back partial state so a failed start can't leak a zombie — including the relay, which
       // is brought up before the browser, so an error after that point would strand a listener.
@@ -2908,6 +2932,7 @@ export class Launcher {
           this.closedLoopbackPorts(launch.relayPort), hostPersonaOs(this.hostPlatform), softwareHost),
         // On a computer that draws in software, the profile's text bucket (real-variation.ts).
         ...(softwareHost && this.hostPlatform === "linux" ? { fontconfigFile: this.textBucketFontconfig(profile) } : {}),
+        timezone: browserTimezone(profile.timezone, this.hostPlatform),
         prefs: {
           ...firefoxStartupPrefs(profile, this.hostPlatform, this.hostArch),
           ...(fontsDir ? firefoxFontPackPrefs(fontsDir, this.hostPlatform) : {}),
@@ -2980,6 +3005,7 @@ export class Launcher {
         nativeSessionRestored = closedTabs.length > 0;
       }
       cancel.check();
+      let restoredTabs = !!pendingSession && bundleTabUrls(pendingSession).length > 0;
       if (pendingSession) {
         const home = platformHomeUrl(profile.platform, telegramHomeClient(pendingSession));
         const urls = (opts.autoNavigate ?? true)
@@ -2998,6 +3024,7 @@ export class Launcher {
           const savedTabs = opts.restoreLastSession === false ? [] : bundleTabUrls(this.store.getSessionBundle(profileId) ?? "");
           const home = platformHomeUrl(profile.platform);
           const urls = startupUrls.length ? startupUrls : nativeSessionRestored ? [] : closedTabs ?? (savedTabs.length ? savedTabs : home ? [home] : []);
+          restoredTabs = urls === savedTabs;
           await cancel.race(this.navigate(launch.ws, urls)).catch(() => {
             this.log(`${profileId}: startup navigation failed; open the site manually`);
           });
@@ -3007,7 +3034,7 @@ export class Launcher {
       this.requireUnchangedProfile(profileId, snapshot, "Firefox launch commit");
       this.markIdentityCertified(profileId);
       if (pendingSession) this.store.markSessionRestored(profileId, pendingSession);
-      return { ws: launch.ws, port, nativeSessionRestored, ...(nativeSessionLoaded ? { nativeSessionLoaded: true } : {}) };
+      return { ws: launch.ws, port, nativeSessionRestored, ...(nativeSessionLoaded ? { nativeSessionLoaded: true } : {}), ...(restoredTabs ? { restoredTabs } : {}) };
     } catch (error) {
       if (reserved) {
         const stopped = await this.doStop(profileId, launch).catch(() => false);

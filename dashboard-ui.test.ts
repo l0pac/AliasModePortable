@@ -54,6 +54,11 @@ test("mode writes and both update buttons reserve the same operation before the 
   expect(app.match(/disabled=\{modeBusy \|\| desktopUpdateChecking \|\| desktopUpdateInstalling\}/g)).toHaveLength(2);
 });
 
+test("a reload after a change reads the proxy marks again", () => {
+  // Without this a row keeps the warning and the change-IP link of the proxy it had before.
+  expect(app).toContain("await reloadRoster();\n    void loadProxyHealth();");
+});
+
 test("dashboard offers HTTPS proxies in both profile forms", () => {
   expect(app.match(/<option value="https">https<\/option>/g)).toHaveLength(2);
 });

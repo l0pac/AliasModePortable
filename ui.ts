@@ -9,6 +9,7 @@
  * cookie values, or proxy credentials. Same rule the `inspect` command follows.
  */
 
+import { newLocalApiKey, readLocalApiKey, setLocalApiKeyRequired } from "./local-api-key.ts";
 import { LaunchCancelled, BrowserLaunchError, defaultSetCookies, launchIdentityChanged, type Launcher } from "./launcher.ts";
 import type { ProfileStore } from "./store.ts";
 import type { AutomationHealthStatus } from "./remote-types.ts";
@@ -35,7 +36,9 @@ import { portableBuild, type StatePaths } from "./paths.ts";
 import type { ChromiumRuntime, FingerprintVerdict, Profile, CookieRecord, ProxySpec } from "./types.ts";
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { handleProxyToolsRequest } from "./proxy-tools.ts";
-import { proxyHealth } from "./proxy-pool.ts";
+import { handleProxyMarkRequest } from "./proxy-marks.ts";
+import { proxyHealth, proxyId } from "./proxy-pool.ts";
+import { ipCheckAfterOpen, openIpCheck, type IpCheckOpener, type OpenedTabs } from "./ip-check.ts";
 import { handleTrashRequest } from "./trash.ts";
 import { importInbox, importBuffers, prepareImportBuffers, ProfileImportError, type ImportOverrides } from "./inbox.ts";
 import { hostChromiumRuntime, supportsChromium155Host } from "./aliasmode-chromium.ts";
@@ -55,7 +58,7 @@ import {
   installFirefoxAddon,
   installWebStoreExtension,
   isAmoSource,
-  isFirefoxAddonId,
+  extensionControlsProxy, isFirefoxAddonId,
   parseAmoSlug,
   parseWebStoreExtensionId,
   removeExtensionFiles,
@@ -71,6 +74,7 @@ import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { validAgentAuthorization } from "./agent-control.ts";
 import { ScriptError, prefetchPythonFor, type ScriptLibrary, type ScriptSupervisor } from "./scripts.ts";
 import type { Scheduler } from "./scheduler.ts";
+import { type Synchronizer, SynchronizerError } from "./synchronizer.ts";
 import { AgentError, type AgentRunner } from "./agent-runner.ts";
 import type { PythonRuntime } from "./python-runtime.ts";
 import { runtimeDownloads } from "./runtime-download.ts";
@@ -639,6 +643,7 @@ export interface UiRuntimeOptions {
   scripts?: { library: ScriptLibrary; runner: ScriptSupervisor; scheduler?: Scheduler; nonce: string; python?: PythonRuntime };
   /** The in-app AI agent; desktop only, authorized like scripts. */
   agent?: AgentRunner;
+  synchronizer?: Synchronizer;
   appConfig?: AppConfigStore;
   paths?: StatePaths;
   storage?: StorageRuntimeContext;
@@ -655,6 +660,8 @@ export interface UiRuntimeOptions {
   servicesFetch?: typeof fetch;
   /** Sets cookies in an open browser. Defaults to Playwright's addCookies. */
   setCookies?: (ws: string, cookies: CookieRecord[]) => Promise<void>;
+  /** Opens the IP check page in an open browser. Defaults to a new tab (ip-check.ts). */
+  openIpCheck?: IpCheckOpener;
   /** Mode whose runtimes were wired when this process started. */
   runtimeMode?: "unconfigured" | "local" | "cloud";
 }
@@ -1084,6 +1091,20 @@ export async function handleUiRequest(
     return noStoreJson({ ok: true, language });
   }
 
+  if (pathname === "/ui/api/local-api-key") {
+    if (!options.paths) return noStoreJson({ ok: false, error: "app data folder is unavailable" }, 503);
+    const path = options.paths.localApiKey;
+    if (req.method === "GET") return noStoreJson({ ok: true, ...readLocalApiKey(path) });
+    if (req.method === "POST") {
+      const rejected = rejectUntrustedJsonMutation(req);
+      if (rejected) return rejected;
+      const body = (await req.json().catch(() => ({}))) as { required?: unknown; newKey?: unknown };
+      if (body.newKey === true) return noStoreJson({ ok: true, ...newLocalApiKey(path) });
+      if (typeof body.required !== "boolean") return noStoreJson({ ok: false, error: "required must be true or false" }, 400);
+      return noStoreJson({ ok: true, ...setLocalApiKeyRequired(path, body.required) });
+    }
+  }
+
   // The Services page asks for its list only when it opens.
   if (pathname === "/ui/api/services" && req.method === "GET") {
     return noStoreJson(await loadServices(options.servicesFetch));
@@ -1097,6 +1118,16 @@ export async function handleUiRequest(
     if (typeof body.hidden !== "boolean") return noStoreJson({ ok: false, error: "hidden must be true or false" }, 400);
     const config = options.appConfig.write({ ...options.appConfig.read(), servicesHidden: body.hidden });
     return noStoreJson({ ok: true, hidden: config.servicesHidden === true });
+  }
+
+  if (pathname === "/ui/api/ip-check" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (!options.appConfig) return noStoreJson({ ok: false, error: "app configuration is unavailable" }, 503);
+    const body = (await req.json().catch(() => ({}))) as { off?: unknown };
+    if (typeof body.off !== "boolean") return noStoreJson({ ok: false, error: "off must be true or false" }, 400);
+    const config = options.appConfig.write({ ...options.appConfig.read(), ipCheckOff: body.off });
+    return noStoreJson({ ok: true, off: config.ipCheckOff === true });
   }
 
   if (pathname === "/ui/api/cloud-events" && req.method === "GET") {
@@ -1133,6 +1164,7 @@ export async function handleUiRequest(
     }
     try {
       const result = await (options.proxyCheck ?? runProxyCheck)(proxy);
+      store.noteProxyExit(proxyId(proxy), result);
       return noStoreJson({ ok: true, ...proxyCheckView(result) });
     } catch {
       return noStoreJson({ ok: false, error: "Proxy check failed" }, 500);
@@ -1687,7 +1719,7 @@ export async function handleUiRequest(
 
   // Which profiles have a proxy that failed its last check: saved results only, so this is cheap to ask often.
   if (pathname === "/ui/api/proxy-health" && req.method === "GET") {
-    if (remote) return noStoreJson({ ok: true, profiles: {}, saved: 0 });
+    if (remote) return noStoreJson({ ok: true, profiles: {}, saved: 0, marks: {}, marked: {} });
     return noStoreJson(proxyHealth(store, !!options.cloudBrowser));
   }
 
@@ -1696,6 +1728,8 @@ export async function handleUiRequest(
     if (req.method !== "POST") return noStoreJson({ ok: false, error: "POST is required" }, 405);
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
+    const marked = await handleProxyMarkRequest(req, store, options.cloudBrowser ? options.cloudConnection?.accountId() : undefined);
+    if (marked) return marked;
     if (options.cloudBrowser && !options.cloudConnection) return noStoreJson({ ok: false, error: "Cloud connection is unavailable" }, 503);
     return handleProxyToolsRequest(req, store, launcher, options);
   }
@@ -2389,9 +2423,15 @@ export async function handleUiRequest(
 
   // --- Extensions registry (upload / list / delete) ---
   if (pathname === "/ui/api/extensions" && req.method === "GET") {
+    const proxied = store.listProfiles().filter((profile) => profile.proxy);
     return Response.json({
       ok: true,
-      extensions: store.listExtensions().map((e) => ({ id: e.id, name: e.name, engine: isFirefoxAddonId(e.id) ? "firefox" : "chromium" })),
+      extensions: await Promise.all(store.listExtensions().map(async (e) => ({
+        id: e.id, name: e.name, engine: isFirefoxAddonId(e.id) ? "firefox" : "chromium",
+        ...(await extensionControlsProxy(e.loadDir)
+          ? { controlsProxy: true, onProxy: proxied.some((profile) => profile.extensions?.includes(e.id)) }
+          : {}),
+      }))),
     });
   }
 
@@ -2708,6 +2748,35 @@ export async function handleUiRequest(
     }
   }
 
+  if (pathname === "/ui/api/synchronizer/arrange" && options.synchronizer && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    const body = await req.json().catch(() => null);
+    if (body?.native) return noStoreJson({ ok: true, pids: options.synchronizer.windows() });
+    const area = body?.area;
+    if (![area?.left, area?.top, area?.width, area?.height].every(Number.isFinite) || area.width <= 0 || area.height <= 0) return noStoreJson({ ok: false, error: "Invalid screen" }, 400);
+    try { await options.synchronizer.arrange(area); return noStoreJson({ ok: true }); }
+    catch (error) { return noStoreJson({ ok: false, error: msg(error) }, 500); }
+  }
+  if (pathname === "/ui/api/synchronizer" && options.synchronizer) {
+    const { synchronizer } = options;
+    if (req.method === "GET") return noStoreJson({ ok: true, sync: synchronizer.status() });
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    if (req.method === "DELETE") {
+      await synchronizer.stop();
+      return noStoreJson({ ok: true, sync: null });
+    }
+    if (req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      if (!isSafeProfileId(body?.leader) || !Array.isArray(body.followers) || !body.followers.every(isSafeProfileId)) {
+        return noStoreJson({ ok: false, error: "Choose the profiles to synchronize." }, 400);
+      }
+      try { return noStoreJson({ ok: true, sync: await synchronizer.start(body.leader, body.followers) }); }
+      catch (error) { return noStoreJson({ ok: false, error: msg(error) }, error instanceof SynchronizerError ? 409 : 500); }
+    }
+  }
+
   // Bring a running profile's browser window to the foreground.
   const raise = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/raise$/);
   if (raise && req.method === "POST") {
@@ -2917,11 +2986,21 @@ export async function handleUiRequest(
   const action = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/(open|close|clear-cache)$/);
   if (action && req.method === "POST") {
     const id = decodeURIComponent(action[1]!);
+    // Only for a person who opens a profile here: opens through the API and by agents do not come
+    // through this route. The open does not wait for the page, and a failed page changes nothing.
+    const showIpCheck = (opened: OpenedTabs) => {
+      if (!opened.ws || !options.appConfig || options.appConfig.read().ipCheckOff || store.getLaunch(id)?.headless) return;
+      const check = ipCheckAfterOpen(store, id, opened, readShellLanguage(options.paths));
+      if (check) void (options.openIpCheck ?? openIpCheck)(opened.ws, check).catch(() => {});
+    };
     if (options.cloudBrowser) {
       try {
         if (action[2] === "open") {
           const result = await options.cloudBrowser.open(id);
-          if (result.ok) options.scripts?.scheduler?.enqueueOpen(id);
+          if (result.ok) {
+            options.scripts?.scheduler?.enqueueOpen(id);
+            showIpCheck(result);
+          }
           return result.ok
             ? openResponse(store.getProfile(id), result)
             : Response.json({ ok: false, error: result.error ?? "open failed", ...(result.cancelled ? { cancelled: true } : {}) }, { status: result.cancelled ? 409 : 500 });
@@ -2944,6 +3023,7 @@ export async function handleUiRequest(
           const r = await remote.open(id, [], force);
           if (r.ok) {
             options.scripts?.scheduler?.enqueueOpen(id);
+            showIpCheck(r);
             return openResponse(profile, r);
           }
           return Response.json(
@@ -2967,6 +3047,7 @@ export async function handleUiRequest(
       if (action[2] === "open") {
         const r = await launcher.start(id);
         options.scripts?.scheduler?.enqueueOpen(id);
+        showIpCheck(r);
         return openResponse(profile, r);
       }
       if (action[2] === "close") {

@@ -807,6 +807,8 @@ button.newgroup:disabled { color: var(--faint); background: none; }
 .toolbar:not(.active) .btn { height: 24px; padding: 0 6px; margin-left: -6px; color: var(--accent-ink); background: none; border-color: transparent; font-weight: 550; }
 .toolbar:not(.active) .btn:hover:not(:disabled) { background: var(--accent-soft); }
 .toolbar:not(.active) .btn:disabled { color: var(--muted); opacity: 1; }
+.toolbar.syncbar { padding-top: 6px; padding-bottom: 6px; background: var(--accent-soft); border-bottom-color: var(--accent-line); font-size: 13px; }
+.toolbar.syncbar .btn { height: 28px; padding: 0 10px; margin-left: 0; font-weight: 500; }
 .toolbar .selcount {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-right: 2px; padding: 0 4px 0 0;
   color: var(--muted); font-size: 12.5px; font-weight: 600; white-space: nowrap;
@@ -1029,6 +1031,14 @@ td.col-group .chip { display: inline-block; line-height: 18px; vertical-align: m
 .proxy-flag.unstable { color: var(--warn-ink); background: var(--warn-soft); }
 .proxy-flag:hover { filter: brightness(.96); }
 .proxy-flag:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.proxy-moved { display: inline-flex; align-items: center; height: 16px; margin-right: 6px; color: var(--warn-ink); background: var(--warn-soft); border-radius: var(--r-xs); font: 600 10px/1 var(--font); vertical-align: 1px; white-space: nowrap; }
+.proxy-moved > span { padding-left: 5px; }
+.proxy-moved button { height: 16px; padding: 0 5px; color: inherit; background: none; border: 0; font: inherit; cursor: pointer; }
+.proxy-moved button:hover { filter: brightness(.8); }
+.proxy-moved button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.proxy-moved .proxy-moved-close { font-size: 13px; }
+p.ext-proxy-warn.ext-proxy-warn { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 6px; color: var(--warn-ink); font-size: 11.5px; line-height: 1.5; white-space: normal; }
+.ext-proxy-warn .icon { flex: 0 0 auto; margin-top: 2px; }
 
 .empty { height: 280px; text-align: center; vertical-align: middle; }
 .emptystate { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted); }

@@ -24,6 +24,7 @@ export interface StatePaths {
   operatorId: string;
   pendingSync: string;
   pendingSyncKey: string;
+  localApiKey: string;
   migration: string;
 }
 
@@ -97,6 +98,7 @@ export function statePaths(root: string, runtimesRoot?: string): StatePaths {
     operatorId: resolve(absolute, ".operator-id"),
     pendingSync: resolve(absolute, "pending-sync.sqlite"),
     pendingSyncKey: resolve(absolute, "pending-sync.key"),
+    localApiKey: resolve(absolute, "local-api-key.json"),
     migration: resolve(absolute, "migration.json"),
   };
 }

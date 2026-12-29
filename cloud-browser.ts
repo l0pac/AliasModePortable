@@ -36,6 +36,7 @@ import { PlaywrightWorkerError } from "./playwright-runtime.ts";
 import { decodePortableProfile, encodePortableProfile } from "./portable-profile.ts";
 import { completeProfileFingerprint } from "./firefox-config.ts";
 import { proxyHostPort } from "./proxy.ts";
+import { noteProfileProxy } from "./proxy-pool.ts";
 import {
   bundleHasRestorableLogin,
   bundleTabUrls,
@@ -59,6 +60,8 @@ export interface CloudBrowserOpenResult {
   error?: string;
   /** The profile was closed while it was opening. */
   cancelled?: true;
+  /** Saved tabs came back. */
+  restoredTabs?: boolean;
   warning?: string;
 }
 
@@ -472,6 +475,7 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
       this.options.store.setTimezone(profile.id, profile.timezone);
       this.options.store.setHardware(profile.id, profile.hardware);
       this.persistLiveEditCheckpoint(profile.id);
+      noteProfileProxy(this.options.store, profile);
       this.noteProfileEdited(profile.id);
       return true;
     });
@@ -489,6 +493,7 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
     this.options.store.setDisplayScale(completed.id, completed.displayScale);
     this.options.store.setIdentity(completed.id, completed.identity);
     this.options.store.setCloudVersion(completed.id, version);
+    noteProfileProxy(this.options.store, completed);
     this.proxyCacheVersions.set(completed.id, version);
     this.proxyCacheFailures.delete(completed.id);
   }
@@ -773,6 +778,7 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
     if (created.profile.id !== profile.id) {
       throw new Error("Cloud returned a mismatched created profile");
     }
+    noteProfileProxy(this.options.store, profile);
     // This device saves a Cloud profile only when it opens it, so start its browser download now.
     this.options.launcher.prefetchBrowserRuntimes?.([profile]);
     return { id: profile.id };
@@ -1145,6 +1151,7 @@ export class CloudBrowserCoordinator implements CloudBrowserLifecycle {
         ok: true,
         ws: restoredLaunch.ws,
         port: restoredLaunch.debugPort,
+        ...(launched.nativeSessionRestored || savedTabs.length > 0 ? { restoredTabs: true } : {}),
         ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
       };
     } catch (error) {

@@ -23,6 +23,7 @@ export type PlaywrightWorkerOperation =
   | "search-provider"
   | "profile-card"
   | "navigate"
+  | "ip-check"
   | "ensure-cookies"
   | "session-capture"
   | "session-restore"

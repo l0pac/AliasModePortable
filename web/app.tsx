@@ -13,7 +13,7 @@ import "./community.css";
 import { AgentHost } from "./agent.tsx";
 import { TelegramPrompt, telegramGroup, useTelegramPrompt } from "./community.tsx";
 import { HeartIcon, SupportPanel, SupportPromptCard, SupporterBadge, DEFAULT_SUPPORT_CENTS, isActiveSupporter, supportBonusCents, supporterOf, tiersOf, useSupportPrompt, useSupportStatus, type SupportSource } from "./support.tsx";
-import { ProxiesPage, proxyProblemCount, proxyRequest, useProxyAutoCheck, type ProxyFilter } from "./proxies.tsx";
+import { ProxiesPage, ProxyMoved, changeProxyIp, newExitText, proxyProblemCount, ProxyToolsError, proxyRequest, useProxyAutoCheck, type ProxyFilter } from "./proxies.tsx";
 import type { ProxyHealth, SavedProxyView } from "../proxy-tools-types.ts";
 import { readPref, writePref } from "./shell-prefs.ts";
 import { ServicesPage } from "./services.tsx";
@@ -86,7 +86,10 @@ import {
   resendCloudSignUp,
   verifyCloudSignUp,
   selectAppMode,
+  saveIpCheckOff,
   saveServicesHidden,
+  localApiKeySettings,
+  type LocalApiKeySettings,
   fetchProfiles,
   serialLoader,
   fetchHealth,
@@ -111,6 +114,11 @@ import {
   closeProfile,
   restartProfile,
   raiseProfile,
+  fetchSync,
+  startSync,
+  stopSync,
+  arrangeSync,
+  type SyncState,
   checkFingerprint,
   restoreParkedSession,
   newProfileIdentity,
@@ -447,6 +455,7 @@ const ICONS = {
   hash: <path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16" />,
   window: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18" /></>,
   file: <><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" /><path d="M14 3v5h5" /></>,
+  sync: <><rect x="3" y="4" width="11" height="9" rx="1.5" /><path d="M17 8h2.5A1.5 1.5 0 0121 9.5v8a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 019 17.5V16" /></>,
   copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 012-2h8" /></>,
   filter: <path d="M4 5h16l-6 7v6l-4 2v-8z" />,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
@@ -788,6 +797,56 @@ function ModeSwitchConfirmation({
   );
 }
 
+// On Windows the app places the windows itself, Firefox included and at any display scale.
+async function arrangeWindows() {
+  const invoke = /Windows/.test(navigator.userAgent) ? desktopInvoke() : undefined;
+  if (invoke) return void await invoke("tile_windows", { pids: await arrangeSync({ native: true }) });
+  const { availWidth, availHeight, availLeft = 0, availTop = 0 } = window.screen as Screen & { availLeft?: number; availTop?: number };
+  await arrangeSync({ area: { left: availLeft, top: availTop, width: availWidth, height: availHeight } });
+}
+
+function SyncDialog({ profiles, onClose, onStarted }: { profiles: UiProfile[]; onClose: () => void; onStarted: (sync: SyncState | null) => void }) {
+  const { t } = useTranslation();
+  const [leader, setLeader] = useState(profiles[0]?.id ?? "");
+  const [arrange, setArrange] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const start = async () => {
+    setBusy(true); setError("");
+    try {
+      onStarted(await startSync(leader, profiles.map((profile) => profile.id)));
+      onClose();
+      if (arrange) await arrangeWindows().catch(() => {});
+      void bringToFront(leader).catch(() => {});
+    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); setBusy(false); }
+  };
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+      <div className="modal mode-confirm" role="dialog" aria-modal="true" aria-labelledby="sync-title" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-head" id="sync-title">{t("Synchronize profiles")}</div>
+        <div className="modal-body">
+          <p>{t("Work in the main profile. The other profiles repeat your clicks, typing, scrolling and pages.")}</p>
+          <label className="fld">{t("Main profile")}
+            <select className="select" value={leader} disabled={busy} onChange={(event) => setLeader(event.target.value)}>
+              {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name || profile.id}</option>)}
+            </select>
+          </label>
+          <label className="extchk">
+            <input type="checkbox" checked={arrange} disabled={busy} onChange={(event) => setArrange(event.target.checked)} />
+            <span>{t("Arrange windows side by side")}</span>
+          </label>
+          <p className="hint">{t("The other profiles first open the page that the main profile shows.")}</p>
+          {error && <div className="modal-err" role="alert">{error}</div>}
+        </div>
+        <div className="modal-foot">
+          <button className="btn ghost" type="button" disabled={busy} onClick={onClose}>{t("Cancel")}</button>
+          <button className="btn primary" type="button" disabled={busy || !leader} onClick={() => void start()}>{busy ? t("Starting…") : t("Start")}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 async function copyPlainText(value: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(value);
@@ -867,6 +926,12 @@ function FolderPath({ name }: { name: string }) {
 }
 
 /** host:port with the port set back, so a column of proxies scans by host. */
+/** An extension with the proxy permission can choose where the browser's traffic goes. */
+function ExtensionProxyWarning() {
+  const { t } = useTranslation();
+  return <p className="ext-proxy-warn"><Icon name="warning" className="sm" />{t("This extension can send traffic around the profile's proxy.")}</p>;
+}
+
 function ProxyText({ value }: { value: string }) {
   const cut = value.lastIndexOf(":");
   const port = cut > 0 ? value.slice(cut + 1) : "";
@@ -1730,6 +1795,16 @@ function App() {
   const [extBusy, setExtBusy] = useState(false);
   const [extErr, setExtErr] = useState<string | null>(null);
   const extFileRef = useRef<HTMLInputElement>(null);
+  const [sync, setSync] = useState<SyncState | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const syncing = !!sync;
+  useEffect(() => {
+    let live = true;
+    const read = () => void fetchSync().then((value) => { if (live) setSync(value); }, () => {});
+    read();
+    const timer = syncing ? setInterval(read, 2000) : undefined;
+    return () => { live = false; clearInterval(timer); };
+  }, [syncing]);
   const [bulkExt, setBulkExt] = useState(""); // extension chosen for bulk assign
   // Update-from-file modal (export → edit → re-upload, matched by id)
   const [showUpdate, setShowUpdate] = useState(false);
@@ -1834,6 +1909,7 @@ function App() {
   // Proxies that failed their last check: a number on the Proxies item and a mark on the profile rows.
   const [proxyHealth, setProxyHealth] = useState<ProxyHealth["profiles"]>({});
   const [savedProxyCount, setSavedProxyCount] = useState(0);
+  const [proxyMarks, setProxyMarks] = useState<Pick<ProxyHealth, "marks" | "marked">>({ marks: {}, marked: {} });
   const [proxyRefresh, setProxyRefresh] = useState(0);
   const [proxyAsk, setProxyAsk] = useState<{ filter: ProxyFilter; key: number }>({ filter: "all", key: 0 });
   const proxyToolsReady = !!appMode && !appMode.legacyRemote && workspaceReady && !restartRequired && loaded;
@@ -1842,13 +1918,40 @@ function App() {
     try {
       const response = await fetch("/ui/api/proxy-health");
       const body = response.ok ? await response.json() as ProxyHealth : null;
-      if (body?.ok) { setProxyHealth(body.profiles ?? {}); setSavedProxyCount(body.saved ?? 0); }
+      if (body?.ok) {
+        setProxyHealth(body.profiles ?? {}); setSavedProxyCount(body.saved ?? 0);
+        setProxyMarks({ marks: body.marks ?? {}, marked: body.marked ?? {} });
+      }
     } catch { /* the marks keep their last state */ }
   }, []);
   useEffect(() => {
     if (proxyToolsReady) void loadProxyHealth();
-    else { setProxyHealth({}); setSavedProxyCount(0); }
+    else { setProxyHealth({}); setSavedProxyCount(0); setProxyMarks({ marks: {}, marked: {} }); }
   }, [proxyToolsReady, proxyAccount, loadProxyHealth]);
+  // An open looks up the proxy's exit, so the marks are read again when the running browsers change.
+  const runningProfiles = profiles.filter((profile) => profile.running).map((profile) => profile.id).join();
+  useEffect(() => { if (proxyToolsReady) void loadProxyHealth(); }, [runningProfiles]);
+  const changeIp = async (profile: UiProfile, proxyId: string) => {
+    setActionErr(null);
+    flash(t("Changing the IP of {name}…", { name: profile.name }));
+    try {
+      const { text, problems } = newExitText(await changeProxyIp(proxyId, { ids: [profile.id], pool: [] }, t), t);
+      if (problems) setActionErr(text);
+      else flash(text);
+    } catch (error) {
+      // Only the fixed client messages reach the page.
+      setActionErr(error instanceof ProxyToolsError ? error.message : t("The change-IP link could not be opened. Check the link and your connection."));
+    } finally {
+      void loadProxyHealth();
+      setProxyRefresh((key) => key + 1);
+    }
+  };
+  const dismissCountry = async (proxyId: string) => {
+    try {
+      if (!(await proxyRequest("dismiss-country", { proxyId })).ok) throw new Error();
+      await loadProxyHealth();
+    } catch { setActionErr(t("The warning could not be dismissed. Try again.")); }
+  };
   useProxyAutoCheck(proxyToolsReady, proxyAccount, () => { void loadProxyHealth(); setProxyRefresh((key) => key + 1); });
   const proxyProblems = useMemo(() => proxyProblemCount(profiles, proxyHealth), [profiles, proxyHealth]);
   const showProxyProblems = () => { setProxyAsk((current) => ({ filter: "problem", key: current.key + 1 })); setView("proxies"); };
@@ -1922,7 +2025,12 @@ function App() {
   // One roster request at a time: on a slow link a large roster takes longer
   // than the poll interval, and stacked requests share the bandwidth until
   // every one of them fails.
-  const { load, poll: pollRoster } = rosterLoader.current;
+  const { load: reloadRoster, poll: pollRoster } = rosterLoader.current;
+  // A change can give a profile another proxy, so its marks are read again with the list.
+  const load = async () => {
+    await reloadRoster();
+    void loadProxyHealth();
+  };
 
   const loadRoster = async () => {
     try {
@@ -2840,6 +2948,7 @@ function App() {
   useEffect(() => {
     if (view !== "extensions" || !appMode || !workspaceReady || restartRequired) return;
     void reloadGroupExtensionDefaults();
+    void reloadExtensions();
   }, [view, appMode?.mode, restartRequired, workspaceReady]);
 
   useEffect(() => {
@@ -3048,6 +3157,43 @@ function App() {
       setServicesSettingErr(error instanceof Error ? error.message : String(error));
     }
   };
+  const [localApi, setLocalApi] = useState<LocalApiKeySettings | null>(null);
+  const [localApiKeyVisible, setLocalApiKeyVisible] = useState(false);
+  const [localApiKeyCopied, setLocalApiKeyCopied] = useState(false);
+  const [localApiErr, setLocalApiErr] = useState("");
+  const updateLocalApi = async (change?: Parameters<typeof localApiKeySettings>[0]) => {
+    setLocalApiErr("");
+    setLocalApiKeyCopied(false);
+    try {
+      setLocalApi(await localApiKeySettings(change));
+    } catch {
+      setLocalApiErr(change ? "Could not save the Local API key setting" : "Could not load the Local API key setting");
+    }
+  };
+  const copyLocalApiKey = async (key: string) => {
+    setLocalApiErr("");
+    try {
+      await copyPlainText(key);
+      setLocalApiKeyCopied(true);
+    } catch {
+      setLocalApiErr("Could not copy the key");
+    }
+  };
+  // A revealed key is hidden again when the user leaves the tab.
+  useEffect(() => {
+    setLocalApiKeyVisible(false);
+    if (view === "settings" && settingsTab === "developer") void updateLocalApi();
+  }, [view, settingsTab]);
+  const showIpCheck = async (shown: boolean) => {
+    setServicesSettingErr("");
+    setAppMode((current) => current ? { ...current, ipCheckOff: !shown } : current);
+    try {
+      await saveIpCheckOff(!shown);
+    } catch (error) {
+      setAppMode((current) => current ? { ...current, ipCheckOff: shown } : current);
+      setServicesSettingErr(error instanceof Error ? error.message : String(error));
+    }
+  };
   const toggleSidebar = () =>
     setSidebarCollapsed((collapsed) => {
       writeSetting(SIDEBAR_KEY, collapsed ? "0" : "1");
@@ -3087,16 +3233,19 @@ function App() {
   const selectedMovable = !isCloudMode || [...selected].every((id) => canEditGroup(profiles.find((profile) => profile.id === id)?.group ?? ""));
   // Close only makes sense when at least one selected browser is open.
   const selectedRunning = profiles.some((profile) => profile.running && selected.has(profile.id));
+  const selectedOpen = profiles.filter((profile) => profile.running && selected.has(profile.id));
+  const syncMissed = sync?.followers.filter((item) => item.missed > 0) ?? [];
+  const nameOf = (id: string) => profiles.find((profile) => profile.id === id)?.name || id;
   const editableDefaultGroups = groupExtensionDefaults.filter((item) => item.permission === "edit");
   const installedExtensionIds = new Set(extensions.map((item) => item.id));
   const storedGroupDefaultExts = groupExtensionDefaults.find((item) => item.name === groupDefaultName)?.extensions ?? [];
-  const editExtensionChoices = [
+  const editExtensionChoices: Array<Extension & { missing: boolean }> = [
     ...extensions.filter((item) => item.engine === editEngine).map((item) => ({ ...item, missing: false })),
     ...[...new Set([...editInitialExts, ...editExts])]
       .filter((id) => !installedExtensionIds.has(id) && extensionEngine(id) === editEngine)
-      .map((id) => ({ id, name: id, missing: true })),
+      .map((id) => ({ id, name: id, engine: extensionEngine(id), missing: true })),
   ];
-  const groupDefaultExtensionChoices = [
+  const groupDefaultExtensionChoices: Array<Extension & { missing: boolean }> = [
     ...extensions.map((item) => ({ ...item, missing: false })),
     ...[...new Set([...storedGroupDefaultExts, ...groupDefaultExts])]
       .filter((id) => !installedExtensionIds.has(id))
@@ -5013,7 +5162,7 @@ function App() {
 
       {!appMode?.legacyRemote && <>
         <ProxiesPage profilesWithoutProxy={profilesWithoutProxy} key={`proxies:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
-          active={view === "proxies"} groups={[...(isCloudMode ? [] : [""]), ...groups.slice(1)]} folders={folders} onChanged={load}
+          active={view === "proxies"} marks={proxyMarks.marks} groups={[...(isCloudMode ? [] : [""]), ...groups.slice(1)]} folders={folders} onChanged={load}
           onChecked={() => void loadProxyHealth()} refreshKey={proxyRefresh} request={proxyAsk}
           replacementOffer={storeSnapshot && !storeSells ? (quantity) => <ProxyProviderOffer placement="proxies-check-failed" replacement quantity={quantity} />
             : storeSnapshot?.catalog && cloudAuth?.workspace?.role === "owner" ? (quantity, onProxies, onLeave) => <ReplacementBuy catalog={storeSnapshot.catalog!}
@@ -5047,6 +5196,21 @@ function App() {
           </div>
         )}
 
+        {sync && (
+          <div className="toolbar syncbar" role="status">
+            <Icon name="sync" className="sm" />
+            <span>{t("{name} leads. Profiles that repeat it: {count}", { name: nameOf(sync.leader), count: sync.followers.length })}</span>
+            {syncMissed.length > 0 && <span className="warn" title={syncMissed.map((item) => `${nameOf(item.id)}: ${item.reason}`).join("\n")}>
+              {t("Actions not repeated: {count}", { count: syncMissed.reduce((sum, item) => sum + item.missed, 0) })}
+            </span>}
+            <span className="spacer" />
+            <button type="button" className="btn" onClick={() => void arrangeWindows().catch((error) => setActionErr(String(error)))}>{t("Arrange windows")}</button>
+            <button type="button" className="btn" onClick={() => void bringToFront(sync.leader)}>{t("Bring to front")}</button>
+            <button type="button" className="btn solid-danger" onClick={() => { setSync(null); void stopSync().catch((error) => setActionErr(String(error))); }}>{t("Stop")}</button>
+          </div>
+        )}
+        {syncOpen && <SyncDialog profiles={selectedOpen} onClose={() => setSyncOpen(false)} onStarted={setSync} />}
+
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
         {selected.size > 0 && (
@@ -5062,6 +5226,11 @@ function App() {
           {selectedRunning && (
           <button className="btn solid-danger tip" data-tip={t("Close selected browsers")} onClick={closeSelected}>
             <Icon name="power" className="sm" />{t("Close")}
+          </button>
+          )}
+          {selectedOpen.length > 1 && (
+          <button type="button" className="btn tip" data-tip={t("Do something in one profile, and the others repeat it")} onClick={() => setSyncOpen(true)}>
+            <Icon name="sync" className="sm" />{t("Synchronize")}
           </button>
           )}
           {(!isCloudMode || selectedEditable) && (
@@ -5145,6 +5314,7 @@ function App() {
                       <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("add")}>{t("Add")}</button>
                       <button className="btn xs" disabled={!selected.size || !bulkExt} onClick={() => bulkAssignExt("remove")}>{t("Remove")}</button>
                     </div>
+                    {bulkExtensionChoices.some((x) => x.id === bulkExt && x.controlsProxy) && profiles.some((profile) => selected.has(profile.id) && profile.proxy) && <ExtensionProxyWarning />}
                   </>
                 )}
                 {presets.length > 0 && !appMode?.legacyRemote && (
@@ -5298,6 +5468,10 @@ function App() {
                             title={t("This proxy failed its last check. Open the proxy list.")} onClick={(event) => { event.stopPropagation(); showProxyProblems(); }}>
                             {proxyHealth[p.id]!.status === "failed" ? t("Dead") : t("Unstable")}</button>}<ProxyText value={p.proxy} /></>
                           : <span className="muted">—</span>}
+                    
+                      {proxyMarks.marks[proxyMarks.marked[p.id] ?? ""]?.moved && <div><ProxyMoved
+                        moved={proxyMarks.marks[proxyMarks.marked[p.id]!]!.moved!} onOpen={() => setView("proxies")}
+                        onDismiss={() => void dismissCountry(proxyMarks.marked[p.id]!)} /></div>}
                     </td>
                   )}
                   {columnVisible("action") && (
@@ -5340,7 +5514,7 @@ function App() {
                               onClick={(event) => {
                                 if (rowMenu?.id === p.id) { setRowMenu(null); return; }
                                 const rect = event.currentTarget.getBoundingClientRect();
-                                const up = window.innerHeight - rect.bottom < 190;
+                                const up = window.innerHeight - rect.bottom < 230;
                                 setRowMenu({ id: p.id, left: Math.max(8, rect.right - 200), ...(up ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }) });
                               }}
                             ><Icon name="more" className="sm" /></button>
@@ -5354,6 +5528,14 @@ function App() {
                                   disabled={!!busy[p.id]}
                                   onClick={() => startNewIdentity(p)}
                                 ><Icon name="refresh" className="sm" />{t("New identity")}</button>
+                              )}
+                              {proxyMarks.marks[proxyMarks.marked[p.id] ?? ""]?.changeIp && (
+                                <button
+                                  className="pop-item"
+                                  role="menuitem"
+                                  aria-label={t("Change the IP of {profile}", { profile: p.name })}
+                                  onClick={() => void changeIp(p, proxyMarks.marked[p.id]!)}
+                                ><Icon name="activity" className="sm" />{t("Change IP")}</button>
                               )}
                               {canEditRow && (
                                 <button
@@ -5518,13 +5700,16 @@ function App() {
               ) : (
                 <div className="extlist">
                   {extensions.map((x) => (
-                    <div key={x.id} className="extrow">
+                    <KeyedFragment key={x.id}>
+                    <div className="extrow">
                       <Icon name="puzzle" className="sm" />
                       <span className="extname">{x.name}</span>
                       <span className="muted">{x.engine === "firefox" ? "Firefox" : "Chrome"}</span>
                       <span className="spacer" />
                       <button className="btn xs danger" onClick={() => doRemoveExtension(x.id, x.name)}>{t("Remove")}</button>
                     </div>
+                    {x.controlsProxy && x.onProxy && <ExtensionProxyWarning />}
+                    </KeyedFragment>
                   ))}
                 </div>
               )}
@@ -5555,7 +5740,8 @@ function App() {
                   {groupDefaultExtensionChoices.length > 0 ? (
                     <div className="extassign">
                       {groupDefaultExtensionChoices.map((item) => (
-                        <label key={item.id} className="extchk">
+                        <KeyedFragment key={item.id}>
+                        <label className="extchk">
                           <input
                             type="checkbox"
                             checked={groupDefaultExts.includes(item.id)}
@@ -5563,6 +5749,9 @@ function App() {
                           />
                           <span>{item.name} <span className="muted">· {item.engine === "firefox" ? "Firefox" : "Chrome"}</span>{item.missing && <span className="muted">{t(" · Not installed on this device")}</span>}</span>
                         </label>
+                        {item.controlsProxy && groupDefaultExts.includes(item.id) &&
+                          (item.onProxy || profiles.some((profile) => profile.group === groupDefaultName && profile.proxy)) && <ExtensionProxyWarning />}
+                        </KeyedFragment>
                       ))}
                     </div>
                   ) : (
@@ -5641,6 +5830,10 @@ function App() {
               {appMode && <label className="extchk">
                 <input type="checkbox" checked={!appMode.servicesHidden} onChange={(event) => void showServices(event.target.checked)} />
                 <span>{t("Show Services in the sidebar")}</span>
+              </label>}
+              {appMode && <label className="extchk">
+                <input type="checkbox" checked={!appMode.ipCheckOff} onChange={(event) => void showIpCheck(event.target.checked)} />
+                <span>{t("Check the IP on ipscore.gg when a profile opens without saved tabs or with a new proxy")}</span>
               </label>}
               {servicesSettingErr && <p className="modal-err" role="alert">{t(servicesSettingErr)}</p>}
             </div>
@@ -6030,6 +6223,31 @@ function App() {
               </div>
             </section>
           )}
+          <section className="settings-card">
+            <header><Icon name="activity" className="sm" /><h2>{t("Local API")}</h2></header>
+            <div className="card-body">
+              <p>{t("Automation tools on this computer control AliasMode through the Local API.")}</p>
+              {localApi && <label className="extchk">
+                <input type="checkbox" role="switch" checked={localApi.required} onChange={(event) => void updateLocalApi({ required: event.target.checked })} />
+                <span>{t("Require a key")}</span>
+              </label>}
+              {localApi?.required && localApi.key && (
+                <>
+                  <label className="fld remote-mcp-field">
+                    <span>{t("API key")}</span>
+                    <span className="remote-mcp-value">
+                      <input className="mono" value={localApiKeyVisible ? localApi.key : "••••••••••••••••••••••••"} readOnly aria-label={t("API key")} />
+                      <button className="btn" type="button" onClick={() => setLocalApiKeyVisible((visible) => !visible)}>{localApiKeyVisible ? t("Hide") : t("Reveal")}</button>
+                      <button className="btn" type="button" onClick={() => void copyLocalApiKey(localApi.key!)}>{localApiKeyCopied ? t("Copied") : t("Copy")}</button>
+                      <button className="btn" type="button" onClick={() => void updateLocalApi({ newKey: true })}>{t("New key")}</button>
+                    </span>
+                  </label>
+                  <p className="hint">{t("Send it with every request in the header {header}.", { header: "Authorization: Bearer <key>" })}</p>
+                </>
+              )}
+              {localApiErr && <p className="modal-err" role="alert">{t(localApiErr)}</p>}
+            </div>
+          </section>
           {/* Logs are not a Cloud feature — a Local install needs them just as
               much, so this card is the one part of Advanced that always shows. */}
           <section className="settings-card">
@@ -6652,10 +6870,13 @@ function App() {
                       <span>{t("Extensions")}</span>
                       <div className="extassign">
                         {editExtensionChoices.map((x) => (
-                          <label key={x.id} className="extchk">
-                            <input type="checkbox" checked={editExts.includes(x.id)} onChange={() => toggleEditExt(x.id)} />
-                            <span>{x.name}{x.missing && <span className="muted">{t(" · Not installed on this device")}</span>}</span>
-                          </label>
+                          <KeyedFragment key={x.id}>
+                            <label className="extchk">
+                              <input type="checkbox" checked={editExts.includes(x.id)} onChange={() => toggleEditExt(x.id)} />
+                              <span>{x.name}{x.missing && <span className="muted">{t(" · Not installed on this device")}</span>}</span>
+                            </label>
+                            {editHasProxy && editExts.includes(x.id) && x.controlsProxy && <ExtensionProxyWarning />}
+                          </KeyedFragment>
                         ))}
                       </div>
                     </div>
