@@ -97,7 +97,7 @@ jobs:
         run: |
           $name = 'aliasmode-159.0-beta.43-win.x86_64.zip'
           $file = Join-Path $env:RUNNER_TEMP $name
-          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/$name" -o $file
+          curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/$name" -o $file
           if ($LASTEXITCODE) { throw 'Firefox download failed' }
           "ALIASMODE_FIREFOX_ARCHIVE=$file" | Add-Content $env:GITHUB_ENV
       - run: bun run portable:build --debug

@@ -86,7 +86,7 @@ jobs:
           if ('${{ inputs.slim }}' -eq 'false') {
             $file = 'aliasmode-159.0-beta.43-win.x86_64.zip'
             $archive = Join-Path $env:RUNNER_TEMP $file
-            curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/$file" -o $archive
+            curl.exe -fsSL --max-time 300 "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/$file" -o $archive
             if ($LASTEXITCODE) { throw 'Firefox download failed' }
             "ALIASMODE_FIREFOX_ARCHIVE=$archive" | Add-Content $env:GITHUB_ENV
           }

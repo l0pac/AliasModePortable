@@ -49,9 +49,10 @@ export function checkPackage(root: string, sha: string, slim = false) {
     throw new Error("Slim package contains a browser engine");
   }
   if (slim) {
-    exact(join(root, "slim"), ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
-      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"]);
-    if (!host.plain(join(root, "slim/AliasModeUpdate.js"), false) ||
+    const assets = ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
+      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"];
+    exact(join(root, "slim"), assets);
+    if (assets.some(file => !host.plain(join(root, "slim", file), false)) ||
         !host.plain(join(app, "playwright/agent/sidecar.js"), false) ||
         host.exists(join(app, "playwright/node")) ||
         entries.some(entry => /(?:^|\/)\.bin(?:\/|$)|\.bunx$|^playwright\/.*\.exe$/i.test(entry.path))) {
@@ -74,6 +75,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
   }
   checkNotices(app, slim);
   for (const file of [
+    "playwright/synchronizer-worker.mjs",
     ...REQUIRED_APP_FILES.filter(file => !slim || (!file.startsWith("firefox/") && file !== "playwright/node/node.exe")),
     ...(slim ? [] : ["firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja"]),
     ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",

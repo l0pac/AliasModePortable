@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { baseline } from "./import-schema.ts";
 import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION as current } from "../version.ts";
 import { checkDatabase, legacy, parseImport, withSource } from "./import-source.ts";
@@ -33,7 +35,7 @@ function fixture(old = false) {
     try { d.exec(statement); } finally { d.close(); }
   }
   sql("INSERT INTO profiles(id,fingerprint_seed) VALUES('example',1)");
-  if (old) sql("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
+  if (old) sql("DROP TABLE proxy_exits; DROP TABLE proxy_links; ALTER TABLE profiles DROP COLUMN ip_check_proxy; ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
   const candidate = { from, version: old ? legacy : current };
   const run = (skip = false) => withSource(root, candidate, skip, stopped, source => {
     source.copy(stage);
@@ -41,6 +43,24 @@ function fixture(old = false) {
   });
   return { dir, root, from, db, sql, file, stage, candidate, run };
 }
+
+test("historical import layouts retain their exact schema digests", () => {
+  const digest = (schema: "beta80" | "beta81") =>
+    createHash("sha256").update(ProfileStore.referenceSchema(schema)).digest("hex");
+  expect(digest("beta80")).toBe("33bc8c461767a1180520268abb3c1dbbf727bf798c5f80412799e0cf3faa2403");
+  expect(digest("beta81")).toBe("9dba5353c3b354d8c0b9a1cdc18cf27dce74334be3d3399b21154cde3e282eeb");
+});
+
+test.each([legacy, baseline, current])("require exact declared source schema for %s", version => {
+  const f = fixture(version === legacy);
+  if (version === baseline) f.sql("DROP TABLE proxy_exits; DROP TABLE proxy_links; ALTER TABLE profiles DROP COLUMN ip_check_proxy");
+  const before = treeHash(f.from);
+  for (const label of [legacy, baseline, current]) {
+    if (version === label) expect(checkDatabase(f.from, label)).toEqual(["example"]);
+    else expect(() => checkDatabase(f.from, label)).toThrow("schema");
+  }
+  expect(treeHash(f.from)).toBe(before);
+});
 
 test("multiple explicit sources only for preview", () => {
   const one = ["--from", "C:\\data", "--version", current];
@@ -57,7 +77,7 @@ test.each([true, false])("schema, copy, explicit key skip and read-only inventor
   const before = treeHash(from);
   expect(() => run()).toThrow("skip-local-api-key");
   expect(() => checkDatabase(from, old ? current : legacy)).toThrow("schema");
-  expect(() => checkDatabase(from, "0.1.0-beta.82")).toThrow("Unsupported");
+  expect(() => checkDatabase(from, "0.1.0-beta.83")).toThrow("Unsupported");
   run(true);
   expect(readdirSync(stage)).not.toContain(key);
   expect(readFileSync(join(stage, "profiles.sqlite"))).toEqual(readFileSync(db));

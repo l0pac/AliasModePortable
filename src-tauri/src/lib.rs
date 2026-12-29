@@ -931,6 +931,7 @@ pub fn run() {
                 || !worker_script.is_file()
                 || !firefox_worker_script.is_file()
                 || !playwright_worker_script.is_file()
+                || !playwright_runtime.join("synchronizer-worker.mjs").is_file()
                 || !agent_root.join("mcp-host.mjs").is_file()
                 || !agent_root.join("playwright-proxy.mjs").is_file()
                 || !agent_root.join("playwright-runner.mjs").is_file()

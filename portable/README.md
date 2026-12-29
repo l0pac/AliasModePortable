@@ -1,8 +1,8 @@
 # Windows portable development build
 
-Текущий Slim тестовый ZIP с лаунчером в корне описан в [Управляемом Portable](MANAGED.md). Ниже описана отдельная простая beta.81 сборка для локальной разработки; форматы каталогов различаются.
+Текущий Slim тестовый ZIP с лаунчером в корне описан в [Управляемом Portable](MANAGED.md). Ниже описана отдельная простая beta.82 сборка для локальной разработки; форматы каталогов различаются.
 
-Для проверки beta.81 сделайте отдельную копию всей папки. Сохраните исходную сборку чистой и не распаковывайте её поверх существующей установки.
+Для проверки beta.82 сделайте отдельную копию всей папки. Сохраните исходную сборку чистой и не распаковывайте её поверх существующей установки.
 В копии запустите `app\aliasmode.exe`. Для запуска нужен системный WebView2.
 Проверяйте копию на вымышленном профиле. Может потребоваться повторный вход. Автоматические обновления отключены.
 Для перемещения полностью закройте все процессы копии. Храните `data`, `app` и маркер вместе.
@@ -18,11 +18,11 @@ This fork adds a separate Windows x64 build. It has no installer. Close all of i
 
 The compiled CLI and MCP helper resolve paths from the package regardless of their working directory. Portable desktop automation uses loopback port 50401. Configure external MCP clients with the new absolute helper path after moving the folder. Run only one portable desktop at a time.
 
-In the beta.81 portable build, the desktop and helpers always use `data\` and `data\runtimes\` inside the package. They ignore `ALIASMODE_DEFAULT_DATA_DIR`, `ALIASMODE_DATA_DIR`, `ALIASMODE_RUNTIMES_DIR` and `data\storage-location.json`. Storage settings are read-only. The folder picker and storage validation, migration and reset commands are disabled. Move the entire closed package to change its location.
+In the beta.82 portable build, the desktop and helpers always use `data\` and `data\runtimes\` inside the package. They ignore `ALIASMODE_DEFAULT_DATA_DIR`, `ALIASMODE_DATA_DIR`, `ALIASMODE_RUNTIMES_DIR` and `data\storage-location.json`. Storage settings are read-only. The folder picker and storage validation, migration and reset commands are disabled. Move the entire closed package to change its location.
 
 ## Local checks
 
-Use Windows x64, PowerShell 7, Rust with the MSVC toolchain and Windows SDK, WebView2 Runtime, and Bun **1.2.21** on PATH. The MCP integration failed with Bun 1.4.3. Download [the pinned Firefox zip](https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip) and keep its filename. The build verifies both the archive and executable hashes.
+Use Windows x64, PowerShell 7, Rust with the MSVC toolchain and Windows SDK, WebView2 Runtime, and Bun **1.2.21** on PATH. The MCP integration failed with Bun 1.4.3. Download [the pinned Firefox zip](https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip) and keep its filename. The build verifies both the archive and executable hashes.
 
 ```powershell
 $env:ALIASMODE_FIREFOX_ARCHIVE = Join-Path $HOME 'Downloads\aliasmode-159.0-beta.43-win.x86_64.zip'
@@ -43,10 +43,10 @@ These instructions cover the simple package. For managed builds use the [root CL
 The compiled sidecar accepts an explicit, offline Local data directory. Before starting the new package, close the source and its browsers, keep a separate backup and specify the actual source version. Run this from the new package root.
 
 ```powershell
-.\app\aliasmode-sidecar.exe portable-import --from "C:\Offline copy\data" --version 0.1.0-beta.81
+.\app\aliasmode-sidecar.exe portable-import --from "C:\Offline copy\data" --version 0.1.0-beta.82
 ```
 
-The operator-supplied version must match. The importer copies the Local database, profile directories, config, tray settings and extensions to a temporary directory and verifies hashes. It opens only the staged `profiles.sqlite` read-only, checks SQLite integrity and compares table and column metadata against a fresh in-memory store. The `profiles` table must include ordinary nullable `notes TEXT` and `cloud_version INTEGER` columns. Column order can vary. A beta.80 database labeled beta.81 still fails. The importer does not upgrade the source or the copy. A failed check discards staging before activation.
+The operator-supplied version must match. The importer copies the Local database, profile directories, config, tray settings and extensions to a temporary directory and verifies hashes. It opens only the staged `profiles.sqlite` read-only, checks SQLite integrity and compares table and column metadata against a fresh in-memory store. The `profiles` table must include ordinary nullable `notes TEXT` and `cloud_version INTEGER` columns. Column order can vary. The proxy_exits and proxy_links tables and the nullable profiles.ip_check_proxy column are also required. Older databases labeled beta.82 still fail. The importer does not upgrade the source or the copy. A failed check discards staging before activation.
 
 The importer refuses to merge into existing data. It rejects active sessions, pending writes, Cloud mode, a local API key and linked paths. It does not import storage pointers, logs, queued jobs, downloaded engines or Windows credentials. Schema compatibility does not prove the source version or origin. Treat the source as trusted and confidential. Never use a live store or a folder from an unknown third party.
 
@@ -58,7 +58,7 @@ On the default branch the scheduled workflow checks upstream daily. A pull reque
 
 ## Limits
 
-This is a local development build based on beta.81. The upstream installer update commands are blocked. There is no signed public update channel yet. The workflow tests a candidate and has no publishing permissions.
+This is a local development build based on beta.82. The upstream installer update commands are blocked. There is no signed public update channel yet. The workflow tests a candidate and has no publishing permissions.
 
 Windows Credential Manager entries are scoped to this copy's path. Moving the folder or reinstalling Windows can require signing in again. Site sessions, managed secrets, cloud synchronization and third-party extensions have separate portability limits. Keep an independent backup. Treat the whole data folder as confidential. Do not copy credentials or data from a running installation. Never distribute a used package.
 

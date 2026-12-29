@@ -49,7 +49,11 @@ test("Local import checks the staged database and never merges, edits the source
 });
 
 test.each([
-  ["beta.80 labeled beta.81", "ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version"],
+  ["beta.80 labeled beta.82", "DROP TABLE proxy_exits; DROP TABLE proxy_links; ALTER TABLE profiles DROP COLUMN ip_check_proxy; ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version"],
+  ["beta.81 labeled beta.82", "DROP TABLE proxy_exits; DROP TABLE proxy_links; ALTER TABLE profiles DROP COLUMN ip_check_proxy"],
+  ["missing proxy_exits", "DROP TABLE proxy_exits"],
+  ["missing proxy_links", "DROP TABLE proxy_links"],
+  ["missing ip_check_proxy", "ALTER TABLE profiles DROP COLUMN ip_check_proxy"],
   ["missing notes", "ALTER TABLE profiles DROP COLUMN notes"],
   ["missing cloud_version", "ALTER TABLE profiles DROP COLUMN cloud_version"],
   ["wrong notes type", "ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles ADD COLUMN notes INTEGER"],

@@ -2,7 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { marker, portableLayout } from "./layout.ts";
+import { FIREFOX_RUNTIME_BUILDS, FIREFOX_RUNTIME_VERSION } from "../firefox-install.ts";
+import slim from "./slim-browser.json";
+import { firefoxSha256, marker, portableLayout } from "./layout.ts";
+
+test("Slim and full Windows pins match the official Firefox runtime", () => {
+  const build = FIREFOX_RUNTIME_BUILDS.find(b => b.platform === "win32" && b.arch === "x64")!;
+  expect(slim.firefox).toEqual({ executable: build.executablePath, version: FIREFOX_RUNTIME_VERSION,
+    sha256: build.executableSha256, archiveSha256: build.archiveSha256 });
+  expect(firefoxSha256).toBe(build.executableSha256);
+});
 
 const roots: string[] = [];
 afterEach(() => {
@@ -48,7 +57,7 @@ test("desktop, CLI and MCP follow the executable after a move, regardless of cwd
   expect(env.ALIASMODE_DESKTOP_EXE).toBe(join(moved, "app", "aliasmode.exe"));
   const standalone = Object.assign({ ALIASMODE_FIREFOX_BINARY_SHA256: "untrusted" }, env);
   expect(standalone.ALIASMODE_FIREFOX_BINARY_PATH).toBe(join(moved, "app", "firefox", "aliasmode.exe"));
-  expect(standalone.ALIASMODE_FIREFOX_BINARY_SHA256).toBe("b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db");
+  expect(standalone.ALIASMODE_FIREFOX_BINARY_SHA256).toBe("a3da874e625ea1a0927ce2403d21abe7170263f16544bd60973672f312a17c85");
   expect(env.ALIASMODE_STATE_ROOT).toBe(join(moved, "data"));
   expect(env.ALIASMODE_DEFAULT_DATA_DIR).toBe(join(moved, "data"));
   expect(env.ALIASMODE_DATA_DIR).toBe(join(moved, "data"));

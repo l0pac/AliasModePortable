@@ -3,7 +3,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as windows from "./windows.ts";
 import { Database } from "bun:sqlite";
-import { legacy } from "../import-schema.ts";
+import { baseline, legacy, importSchemaDescriptor, importSchemaFile } from "../import-schema.ts";
 import { basename, join } from "node:path";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -27,7 +27,8 @@ function fixture() {
   mkdirSync(join(import.meta.dir, "../../target"), { recursive: true });
   const parent = mkdtempSync(join(import.meta.dir, "../../target/import-"));
   roots.push(parent);
-  const { root, appDir: app, activeKey: old, dataDir: data } = buildSyntheticCleanManagedRoot(parent);
+  const { root, appDir: app, activeKey: old, dataDir: data } = buildSyntheticCleanManagedRoot(parent, ALIASMODE_VERSION);
+  writeFileSync(join(app, importSchemaFile), importSchemaDescriptor());
   markBootstrap(join(app, "fork-release.json"));
   const file = (name: string) => join(root, name);
   const read = (name: string) => readFileSync(file(name), "utf8");
@@ -167,17 +168,30 @@ test("torn first write never authorizes cleaning a workspace", () => {
   expect(existsSync(f.file("update-work"))).toBe(true);
 });
 
-function legacyFixture() {
+test("a missing or stale destination descriptor blocks import before staging", () => {
+  const f = fixture();
+  const descriptor = join(f.check().app, importSchemaFile);
+  unlinkSync(descriptor);
+  expect(f.run).toThrow("destination profile schema");
+  writeFileSync(descriptor, '{"schema":1,"profiles":"9dba5353c3b354d8c0b9a1cdc18cf27dce74334be3d3399b21154cde3e282eeb"}');
+  expect(f.run).toThrow("destination profile schema");
+  expect(existsSync(f.file("import.block"))).toBe(false);
+  expect(readdirSync(f.data)).toEqual([]);
+});
+
+function legacyFixture(version = legacy) {
   const f = fixture();
   const db = new Database(join(f.from, "profiles.sqlite"));
-  db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
+  db.exec("DROP TABLE proxy_exits; DROP TABLE proxy_links; ALTER TABLE profiles DROP COLUMN ip_check_proxy");
+  if (version === legacy) db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
   db.close();
-  f.args[3] = legacy;
+  f.args[3] = version;
   return f;
 }
 
-test("a still-stopping migration leaves its workspace untouched and retains its reason", () => {
-  const f = legacyFixture();
+test.each([legacy, baseline])("a still-stopping %s migration preserves the workspace and reason", version => {
+  const f = legacyFixture(version);
+  const before = treeHash(f.from);
   const probe = spyOn(windows, "runProbe").mockImplementation(() => {
     throw new windows.ProbeStillStopping("CANDIDATE_TIMEOUT", "still stopping");
   });
@@ -185,6 +199,8 @@ test("a still-stopping migration leaves its workspace untouched and retains its 
   expect(existsSync(f.file("update-work/aliasmode-cli.exe"))).toBe(true);
   expect(f.read("current.json")).toBe(pointer(f.old));
   expect(f.recover()).toBe("restored");
+  expect(f.recover()).toBe("idle");
+  expect(treeHash(f.from)).toBe(before);
   expect(JSON.parse(f.read("import-result.json")).reason).toBe("CANDIDATE_TIMEOUT");
 });
 

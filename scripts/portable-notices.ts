@@ -32,11 +32,11 @@ export function checkNoticeInputs(app: string, slim = false) {
   if (slim) return;
   const ff = join(app, "firefox");
   const tree = createHash("sha256");
-  // SHA256 of sorted 'hex  archive/path\n' records from the pinned r2 Windows ZIP.
+  // SHA256 of sorted 'hex  archive/path\n' records from the pinned r3 Windows ZIP.
   for (const path of files(ff, true).map(file => portablePath(ff, file)).sort()) {
     tree.update(hash(readFileSync(join(ff, path))) + "  " + path + "\n");
   }
-  if (tree.digest("hex") !== "c098c763ec0b6c03ce40a44afd3b0a242ad14f90647b5a774b702b01492aa80c") {
+  if (tree.digest("hex") !== "58f3327665edf681502d1f9cdaeceda13a9e413b0ef0289c5cc52c1f293fc4aa") {
     throw new Error("Firefox tree does not match notice sources");
   }
 }

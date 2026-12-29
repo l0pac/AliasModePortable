@@ -55,19 +55,19 @@ entry points and compiler flags are in scripts/prepare-windows-bundle.ts
 and portable/update/compile.ts. Rebuild both with the modified baseline
 runtime. This package contains no verified relink kit or written offer.
 
-Full package only: AliasMode Firefox 159.0-beta.43 r2
+Full package only: AliasMode Firefox 159.0-beta.43 r3
 The covered source is governed by MPL 2.0 (firefox-LICENSE.txt). Obtain
 the modified source by combining BOTH the Firefox base and the patches,
 additions, settings and build scripts from this exact engine revision:
-https://github.com/aliasmode/aliasmode-firefox/releases/tag/aliasmode-runtime-159.0-beta.43-r2
-https://github.com/aliasmode/aliasmode-firefox/archive/0357efe2a197356d49c5dafaefd429dd732e3af3.tar.gz
+https://github.com/aliasmode/aliasmode-firefox/releases/tag/aliasmode-runtime-159.0-beta.43-r3
+https://github.com/aliasmode/aliasmode-firefox/archive/faf11e0a18d2f505de9d6e4fe463fea20e0b6c5c.tar.gz
 https://archive.mozilla.org/pub/firefox/releases/159.0/source/firefox-159.0.source.tar.xz
 Mozilla source SHA512 from https://archive.mozilla.org/pub/firefox/releases/159.0/SHA512SUMS
 669241f3fc672d8240ddc4158b6125e5c2566bd0013a0a96a3874ee17bf0d9b3d91c842e653cb35eab0921829ce3660e9d795900b3c3a5488cd6020f85a0aac3
 From browser/ in that engine checkout follow README.md and Makefile,
 including upstream.sh and make dir to prepare the patched Firefox tree.
-See also the upstream Windows build https://github.com/aliasmode/aliasmode-firefox/actions/runs/48833566269
-Runtime ZIP SHA256 1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f
+See also the upstream Windows build https://github.com/aliasmode/aliasmode-firefox/actions/runs/51467585674
+Runtime ZIP SHA256 3f90bb44d15c8e27a8fb360e973e66204927d991368cbaf102e5765b72004961
 Camoufox base revision f24d59ce091bb6a8abdb69a9a1943cba501020e9 per
 firefox/aliasmode-provenance.json. See firefox-*.txt for both embedded
 about:license pages and other notices in the two omni.ja archives.

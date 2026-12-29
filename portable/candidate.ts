@@ -6,7 +6,7 @@ import { ProfileStore } from "../store.ts";
 import { ALIASMODE_VERSION } from "../version.ts";
 import type { Managed } from "./managed-contract.ts";
 import { plain } from "./layout.ts";
-import { inspectDatabaseImage, legacy } from "./import-schema.ts";
+import { inspectDatabaseImage } from "./import-schema.ts";
 
 export function checkCandidate(candidate: Managed, version: string, migrate: boolean) {
   const { root, data } = candidate;
@@ -30,7 +30,7 @@ export function checkCandidate(candidate: Managed, version: string, migrate: boo
     // A read-only SQLite connection still creates WAL/SHM beside a sealed
     // database. Check detached images on both sides of the actual migration.
     if (!migrate || existsSync(pending) || ["-wal", "-shm", "-journal"].some(s => existsSync(profiles + s))) throw new Error();
-    inspectDatabaseImage(data, legacy, readFileSync(profiles));
+    inspectDatabaseImage(data, null, readFileSync(profiles));
     new ProfileStore(profiles).close();
     inspectDatabaseImage(data, version, readFileSync(profiles));
     return;

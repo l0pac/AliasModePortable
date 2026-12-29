@@ -617,6 +617,11 @@ export function buildUpdateManifest(input: Omit<UpdateManifest, "schema" | "kind
     sha256: entry.sha256,
   }));
   const { totalUnpackedBytes } = validateManifestFiles(normalizedFiles);
+  // Keep old signed manifests readable for rollback.
+  if (compareSemVer(input.appVersion, "0.1.0-beta.82") >= 0) {
+    requireUpdate(normalizedFiles.some(file => file.path === "playwright/synchronizer-worker.mjs" && file.size > 0),
+      "MISSING_REQUIRED_APP_FILE", "Missing synchronizer worker");
+  }
   requireUpdate(input.package.totalUnpackedBytes === totalUnpackedBytes, "PACKAGE_CORRUPT", "Package totalUnpackedBytes mismatch");
   requireUpdate(input.package.fileCount === normalizedFiles.length, "PACKAGE_CORRUPT", "Package fileCount mismatch");
 

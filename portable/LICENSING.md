@@ -28,8 +28,8 @@
   cmake/tools/SetupWebKit.cmake. Для Slim сверьте хэши архивов и извлечённых
   Bun и Node в `src-tauri/src/slim.rs`, а также хэши Slim assets и JS-бандлов,
   встраиваемые сборкой.
-- Для полной сборки сверяйте Firefox тег r2 с
-  [сборкой движка](https://github.com/aliasmode/aliasmode-firefox/actions/runs/48833566269).
+- Для полной сборки сверяйте Firefox тег r3 с
+  [сборкой движка](https://github.com/aliasmode/aliasmode-firefox/actions/runs/51467585674).
   Хеш списка всех файлов в `checkNoticeInputs` получен из закреплённого ZIP
   по отсортированным именам с разделителем /, для каждой строки берутся
   шестнадцатеричный SHA-256 в нижнем регистре, два пробела, имя и LF.

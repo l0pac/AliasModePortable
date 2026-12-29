@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ALIASMODE_VERSION } from "../../version.ts";
-import { baseline, importSchemaDescriptor, importSchemaFile } from "../import-schema.ts";
-import { legacy, parseImport, refusal, withSource, type Preview, type Scan, type Source } from "../import-source.ts";
+import { needsMigration, importSchemaDescriptor, importSchemaFile } from "../import-schema.ts";
+import { parseImport, refusal, withSource, type Preview, type Scan, type Source } from "../import-source.ts";
 import { ImportError } from "../import.ts";
 import { marker } from "../layout.ts";
 import managedMarker from "../managed-marker.json";
@@ -95,14 +95,14 @@ function checkRelease(installed: InstalledManagedState, trust: Trust) {
 }
 
 // Recovery depends on durable pair identity, never on a migration adapter.
-// Only a new import needs a known target schema. Older beta.81 packages
-// predate the descriptor. A different target must carry a signed match.
+// Every beta.82 destination must carry the descriptor. A different target
+// must also have a verified signed origin covering the same schema.
 function checkImportSchema({ app, appVersion, origin }: InstalledManagedState) {
   const descriptor = join(app, importSchemaFile);
-  const known = '{"schema":1,"profiles":"9dba5353c3b354d8c0b9a1cdc18cf27dce74334be3d3399b21154cde3e282eeb"}';
+  const known = '{"schema":1,"profiles":"288d32246de7c328caa8ebb78d11dbc1431780b6bb9831f40d4e84321e2ab9c3"}';
   if (importSchemaDescriptor() !== known ||
-      (!origin && appVersion !== ALIASMODE_VERSION) ||
-      (fs.exists(descriptor) ? fs.readSmallFile(descriptor, 512).toString() !== known : appVersion !== baseline)) {
+      needsMigration(appVersion) || (!origin && appVersion !== ALIASMODE_VERSION) ||
+      !fs.exists(descriptor) || fs.readSmallFile(descriptor, 512).toString() !== known) {
     throw new ImportError("Unsupported destination profile schema.");
   }
 }
@@ -303,7 +303,7 @@ function activate(installed: InstalledManagedState, source: Source, trust: Trust
     valid(copyTree(pair, staged) === tx.source);
     const data = join(staged, "data");
     source.copy(data);
-    if (source.version === legacy) {
+    if (needsMigration(source.version)) {
       probe = "running";
       runProbe(p.scratch, "aliasmode-cli.exe", ["__portable-migrate", installed.appVersion], 42);
       probe = "waiting";

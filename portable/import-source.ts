@@ -1,4 +1,4 @@
-import { inspectDatabaseImage, legacy } from "./import-schema.ts";
+import { inspectDatabaseImage, needsMigration } from "./import-schema.ts";
 import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseAppConfig } from "../app-config.ts";
@@ -156,7 +156,7 @@ export function withSource<T>(root: string, candidate: Candidate, skipKey: boole
         checkDatabase(data, candidate.version, compatible);
       },
       verifyCopy(data) {
-        const keep = (items: Entry[]) => contents(items.filter(e => candidate.version !== legacy || e.path !== database));
+        const keep = (items: Entry[]) => contents(items.filter(e => !needsMigration(candidate.version) || e.path !== database));
         check(JSON.stringify(keep(entries(data, false))) === JSON.stringify(keep(before.items)) &&
           JSON.stringify(checkDatabase(data, current)) === JSON.stringify(ids), "Imported data changed during migration.");
       },

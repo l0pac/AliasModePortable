@@ -105,35 +105,35 @@
   },
   "firefox-LICENSE.txt": {
     "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5",
-    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/0357efe2a197356d49c5dafaefd429dd732e3af3/LICENSE"
+    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/faf11e0a18d2f505de9d6e4fe463fea20e0b6c5c/LICENSE"
   },
   "firefox-LICENSE_THIRDPARTY.txt": {
     "sha256": "1e401cc663ebfa21efb866b0659fa8da2f2caffb477fcc7a11c48653f22edc78",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/res/normandy/vendor/LICENSE_THIRDPARTY"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/res/normandy/vendor/LICENSE_THIRDPARTY"
   },
   "firefox-OpenH264-license.txt.txt": {
     "sha256": "63b75e7d1f5062a6b85e87be72a6158bc6a15807ad91570802fd2d034935e96b",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/content/mozapps/extensions/OpenH264-license.txt"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/content/mozapps/extensions/OpenH264-license.txt"
   },
   "firefox-browser-license.html.txt": {
     "sha256": "1518640236431c3910e7056c8c5289be1874214febfeeb9a20ea3a7949b59b03",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#browser/omni.ja!/chrome/browser/content/browser/license.html"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#browser/omni.ja!/chrome/browser/content/browser/license.html"
   },
   "firefox-license.html.txt": {
     "sha256": "e15e46b1c0a05f99daf33844a30dfc5c85a38c19bdcf078907f224eabac93e31",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/content/global/license.html"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/toolkit/content/global/license.html"
   },
   "firefox-pdfjs-LICENSE.txt": {
     "sha256": "aa92ab5a472974865a96fd4a4e9c13bb41bf6fe1b309cb6b8da48bc9e19839a2",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/cmaps/LICENSE"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/cmaps/LICENSE"
   },
   "firefox-pdfjs-LICENSE_FOXIT.txt": {
     "sha256": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/standard_fonts/LICENSE_FOXIT"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/standard_fonts/LICENSE_FOXIT"
   },
   "firefox-pdfjs-LICENSE_LIBERATION.txt": {
     "sha256": "d2c4d5b3e115a519cb58eb691aa64538397e2611f9ebe801392cf9667997e7dc",
-    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r2/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/standard_fonts/LICENSE_LIBERATION"
+    "source": "https://github.com/aliasmode/aliasmode-firefox/releases/download/aliasmode-runtime-159.0-beta.43-r3/aliasmode-159.0-beta.43-win.x86_64.zip#omni.ja!/chrome/pdfjs/content/web/standard_fonts/LICENSE_LIBERATION"
   },
   "node-22.23.2-LICENSE.txt": {
     "sha256": "8cc9bb466b19fc7e7cc99d03e9df1132021fda8b01eea2624c58bb372dbef576",
@@ -189,11 +189,11 @@
   },
   "ubo-fetch-ubo.py.txt": {
     "sha256": "47a938943bbb557889b51db9b953e745e0734daaa65ca0fc6cb87463589a7baa",
-    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/0357efe2a197356d49c5dafaefd429dd732e3af3/browser/scripts/fetch-ubo.py"
+    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/faf11e0a18d2f505de9d6e4fe463fea20e0b6c5c/browser/scripts/fetch-ubo.py"
   },
   "ubo-ubo.json.txt": {
     "sha256": "856433bd0ecf8ff13ee0bb97931b82767237a0ada79a4156c11caebae4a63f48",
-    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/0357efe2a197356d49c5dafaefd429dd732e3af3/browser/scripts/data/ubo.json"
+    "source": "https://raw.githubusercontent.com/aliasmode/aliasmode-firefox/faf11e0a18d2f505de9d6e4fe463fea20e0b6c5c/browser/scripts/data/ubo.json"
   },
   "webkit-JavaScriptCore-COPYING.LIB.txt": {
     "sha256": "5094ecb9c9dcd0eadc34f3c11511d9b5535063032bc150164ecd1a5d5a445547",

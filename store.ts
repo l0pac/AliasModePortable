@@ -37,11 +37,11 @@ export class ProfileStore {
 
   /** Portable import must verify the copy without running constructor migrations on it. */
   static matchesCurrentSchema(copy: Database): boolean {
-    return ProfileStore.matchesImportSchema(copy, false, false);
+    return ProfileStore.matchesImportSchema(copy, "current", false);
   }
 
-  static matchesImportSchema(copy: Database, beta80: boolean, strict = true): boolean {
-    return ProfileStore.schema(copy, strict) === ProfileStore.referenceSchema(beta80, strict);
+  static matchesImportSchema(copy: Database, schema: "beta80" | "beta81" | "current", strict = true): boolean {
+    return ProfileStore.schema(copy, strict) === ProfileStore.referenceSchema(schema, strict);
   }
 
   private static schema(db: Database, strict: boolean) {
@@ -66,11 +66,16 @@ export class ProfileStore {
     return JSON.stringify([tables, objects, definitions]);
   }
 
-  static referenceSchema(beta80 = false, strict = true): string {
+  static referenceSchema(schema: "beta80" | "beta81" | "current" = "current", strict = true): string {
     const reference = new ProfileStore(":memory:");
     try {
+      if (schema !== "current") reference.db.exec(`
+        DROP TABLE proxy_exits;
+        DROP TABLE proxy_links;
+        ALTER TABLE profiles DROP COLUMN ip_check_proxy;
+      `);
       // f2afd2174 -> beta.81 added exactly these two nullable columns.
-      if (beta80) reference.db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
+      if (schema === "beta80") reference.db.exec("ALTER TABLE profiles DROP COLUMN notes; ALTER TABLE profiles DROP COLUMN cloud_version");
       return ProfileStore.schema(reference.db, strict);
     } finally {
       reference.close();

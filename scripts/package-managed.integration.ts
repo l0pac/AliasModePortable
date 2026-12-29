@@ -24,6 +24,7 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     const updater = join(root, "AliasModeUpdate.exe");
     writeFileSync(updater, syntheticPeX64({}));
     for (const path of [
+      join(appDir, "playwright/synchronizer-worker.mjs"),
       join(root, "firefox-data/LICENSE"), join(root, "web/fonts/Inter-LICENSE.txt"),
       ...["firefox/xul.dll", "firefox/omni.ja", "firefox/browser/omni.ja"].map(f => join(appDir, f)),
       ...["import-schema.json", "script-runner.mjs", "script-runner.py", "playwright-proxy.mjs",
@@ -91,6 +92,15 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     expect(checkSlim).toThrow("Unexpected Slim runtime layout");
     rmSync(join(appDir, "playwright/node"), { recursive: true });
     checkSlim();
+    const asset = join(root, "slim/webgl_data.db");
+    writeFileSync(asset, "");
+    expect(checkSlim).toThrow();
+    writeFileSync(asset, "fixture");
+    const sync = join(appDir, "playwright/synchronizer-worker.mjs");
+    const worker = readFileSync(sync);
+    unlinkSync(sync);
+    expect(checkSlim).toThrow();
+    writeFileSync(sync, worker);
     for (const name of ["bun.exe", "Node.exe", "firefox.exe", "playwright-core.exe", "playwright-core.bunx"]) {
       const file = join(appDir, "playwright/agent", name);
       writeFileSync(file, syntheticPeX64({}));

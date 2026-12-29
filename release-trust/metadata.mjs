@@ -56,15 +56,19 @@ function version(s) {
   return [...main.split('.').map(number), ...(pre ? pre.split('.').map(x => /^\d+$/.test(x) ? number(x) : x) : [Infinity])];
 }
 
-export function upgrade(old, next) {
-  check(old.forkBuild < next.forkBuild, 'Немонотонный номер сборки');
-  const a = version(old.appVersion), b = version(next.appVersion);
+function atLeast(candidate, minimum) {
+  const a = version(minimum), b = version(candidate);
   for (let i = 0; i < a.length; i++) {
     if (a[i] === b[i]) continue;
-    check(i < b.length && (b[i] === Infinity || (a[i] !== Infinity &&
-      (typeof a[i] === typeof b[i] ? a[i] < b[i] : typeof a[i] === 'number'))), 'Понижение версии');
-    break;
+    return i < b.length && (b[i] === Infinity || (a[i] !== Infinity &&
+      (typeof a[i] === typeof b[i] ? a[i] < b[i] : typeof a[i] === 'number')));
   }
+  return true;
+}
+
+export function upgrade(old, next) {
+  check(old.forkBuild < next.forkBuild, 'Немонотонный номер сборки');
+  check(atLeast(next.appVersion, old.appVersion), 'Понижение версии');
 }
 
 export function manifest(raw, channel) {
@@ -75,7 +79,7 @@ export function manifest(raw, channel) {
     appVersion, forkBuild, gitRevision, minRevocationSequence, publishedAt };
   check(m.kind === 'aliasmode-portable-update-manifest' && Object.entries(identity).every(([k,v]) => m[k] === v) &&
     positive(forkBuild) && revision(gitRevision) && positive(minRevocationSequence), 'Неверный выпуск');
-  version(appVersion);
+  const syncRequired = atLeast(appVersion, '0.1.0-beta.82');
   timestamp(publishedAt);
   exact(pkg, 'fileName format compression size sha256 totalUnpackedBytes fileCount');
   const name = pkg.fileName;
@@ -106,6 +110,8 @@ export function manifest(raw, channel) {
       check(f.sha256 === sha(bytes(identity)) && f.size === bytes(identity).length, 'Подмена идентичности приложения');
     }
   }
+  if (syncRequired) check(files.some(f => f.path === 'playwright/synchronizer-worker.mjs' && f.size > 0),
+    'Отсутствует synchronizer-worker.mjs');
   check(!missing.size && total === pkg.totalUnpackedBytes, 'Неполный пакет');
   return m;
 }

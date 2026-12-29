@@ -6,7 +6,7 @@ import { slimPortableBuild } from "../paths.ts";
 
 export const marker = "aliasmode-portable.json";
 // Portable builds verify this same pinned executable before packaging.
-export const firefoxSha256 = "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db";
+export const firefoxSha256 = "a3da874e625ea1a0927ce2403d21abe7170263f16544bd60973672f312a17c85";
 
 // Check the original spelling, drive first. realpath alone would silently
 // admit an alias through a junction. Never case-fold distinct NTFS entries.

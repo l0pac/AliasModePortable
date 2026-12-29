@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { compileSidecar, prepareWindowsBundle, stageAgentRuntime } from "./prepare-windows-bundle.ts";
+import slimBrowser from "../portable/slim-browser.json";
 import { firefoxSha256, marker, plain } from "../portable/layout.ts";
 import { bootstrapOrigin, originFile } from "../portable/update/origin.ts";
 import { initialize } from "../portable/managed.ts";
@@ -184,7 +185,7 @@ if (import.meta.main) {
   const out = join(dist, name);
   if (existsSync(out)) throw new Error("Output already exists: " + out);
   // Pin the matching archive and its executable independently of the caller.
-  process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 = "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f";
+  process.env.ALIASMODE_FIREFOX_ARCHIVE_SHA256 = slimBrowser.firefox.archiveSha256;
   process.env.ALIASMODE_FIREFOX_EXECUTABLE_SHA256 = firefoxSha256;
   const bundles = slim ? await slimBundles(trust.trustJson) : undefined;
   if (!slim) {

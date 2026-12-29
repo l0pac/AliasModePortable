@@ -105,17 +105,22 @@ if ($Slim) {
       if (!$LASTEXITCODE) { throw 'MCP accepted linked runtime' }
     } finally { [IO.File]::Delete($alias) }
   }
-  foreach ($target in "$out\slim\AliasModeUpdate.js","$active\app\playwright\agent\sidecar.js") {
+  $assets = @("$out\slim\AliasModeUpdate.js", "$active\app\playwright\agent\sidecar.js",
+    "$out\slim\fingerprint-network-definition.zip", "$out\slim\input-network-definition.zip",
+    "$out\slim\header-network-definition.zip", "$out\slim\webgl_data.db")
+  foreach ($target in $assets) {
     $original = [IO.File]::ReadAllBytes($target)
     try {
       [IO.File]::AppendAllText($target, ' ')
       if ($target -like '*AliasModeUpdate.js') { & "$out\AliasModeUpdate.exe" status 2>$null }
       else { & "$out\aliasmode-mcp.exe" version 2>$null }
-      if (!$LASTEXITCODE) { throw 'Modified JS accepted' }
+      if (!$LASTEXITCODE) { throw 'Modified Slim asset accepted' }
     } finally { [IO.File]::WriteAllBytes($target, $original) }
   }
   & "$out\aliasmode-mcp.exe" version
   if ($LASTEXITCODE) { throw 'Offline version check failed' }
+  & "$out\runtime\node.exe" --input-type=module --eval 'import {pathToFileURL} from "node:url"; const sync = await import(pathToFileURL(process.argv[1])); if (typeof sync.createSyncOwner !== "function") process.exit(1)' "$active\app\playwright\synchronizer-worker.mjs"
+  if ($LASTEXITCODE) { throw 'Packaged synchronizer worker or Playwright dependency unavailable' }
   $cache = "$out\runtime"
   $saved = "$base\saved-cache"
   [IO.Directory]::Move($cache, $saved)

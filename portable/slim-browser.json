@@ -1,8 +1,8 @@
 {
   "firefox": {
     "executable": "aliasmode.exe",
-    "sha256": "b6fd16ae4f34bc8941a4237fd728b973d0b304a405bf7db0305fbbb433a4a5db",
+    "sha256": "a3da874e625ea1a0927ce2403d21abe7170263f16544bd60973672f312a17c85",
     "version": "159.0-beta.43",
-    "archiveSha256": "1d8716f122d075209dc2b681885e8570fab980bf673f5b6a8dbce9bf3a6cc23f"
+    "archiveSha256": "3f90bb44d15c8e27a8fb360e973e66204927d991368cbaf102e5765b72004961"
   }
 }
