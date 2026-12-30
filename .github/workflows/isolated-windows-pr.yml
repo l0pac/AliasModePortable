@@ -1,0 +1,55 @@
+name: Windows Slim isolated PR check
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - .github/workflows/isolated-windows-pr.yml
+      - .github/workflows/portable.yml
+      - .github/workflows/upstream-*.yml
+      - scripts/upstream-*
+      - scripts/windows-test-temp.ps1
+      - scripts/windows-test-exclusions.json
+      - scripts/check-windows-tests.ps1
+      - scripts/verify-tracked.mjs
+      - scripts/prepare-windows-bundle.ts
+      - scripts/build-portable.ts
+      - scripts/portable-notices.ts
+      - scripts/package-managed*.ts
+      - scripts/test-portable.ps1
+      - portable/slim-browser.json
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    if: github.repository == 'l0pac/AliasModePortable' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'upstream-import/')
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      ALIASMODE_FORK_CHANNEL: test-local
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # Exercise the proposed checks themselves, with no publication authority.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89.0"
+          components: rustfmt
+      - name: Test, build, extract and smoke Windows Slim at the exact PR head
+        working-directory: source
+        shell: pwsh
+        run: ../checks/scripts/upstream-windows.ps1 -Mode isolated

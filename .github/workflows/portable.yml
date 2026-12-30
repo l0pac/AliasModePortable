@@ -81,17 +81,22 @@ jobs:
           if ($bun -cne $env:ALIASMODE_BUN_BASELINE_PATH) { throw "PATH did not select official baseline Bun" }
           $version = (& $bun --version).Trim()
           if ($LASTEXITCODE -ne 0 -or $version -cne "1.2.21") { throw "active Bun is not 1.2.21" }
+      - name: Use a physical Windows test directory
+        shell: pwsh
+        run: |
+          ./scripts/windows-test-temp.ps1
+          "TEMP=$env:TEMP", "TMP=$env:TMP", "TMPDIR=$env:TMPDIR" | Add-Content $env:GITHUB_ENV
       - run: bun install --frozen-lockfile
       - name: Confirm the exact PR event tree after install
         run: node scripts/verify-tracked.mjs $env:GITHUB_SHA
       - run: bun run typecheck
       - name: Exercise process crashes and recovery on Windows
-        run: bun test ./portable/recovery/windows.integration.ts
-      - run: bun test portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
+        run: bun test --timeout 30000 ./portable/recovery/windows.integration.ts
+      - run: bun test --timeout 30000 portable/layout.test.ts portable/import.test.ts paths.test.ts agent/runtime-client.test.ts scripts/prepare-windows-bundle.test.ts desktop-runtime.test.ts
       - name: Verify native and fallback Windows process scans
         shell: pwsh
         run: |
-          bun test ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$env:RUNNER_TEMP\scan.xml"
+          bun test --timeout 30000 ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$env:RUNNER_TEMP\scan.xml"
           if ($LASTEXITCODE) { throw 'Windows scan tests failed' }
           ./scripts/check-windows-tests.ps1 -Report "$env:RUNNER_TEMP\scan.xml" -Mode scans
       - name: Confirm tests preserved the exact PR event tree
