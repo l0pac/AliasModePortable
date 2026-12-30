@@ -96,9 +96,11 @@ jobs:
       - name: Verify native and fallback Windows process scans
         shell: pwsh
         run: |
-          bun test --timeout 30000 ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$env:RUNNER_TEMP\scan.xml"
+          $report = Join-Path $env:RUNNER_TEMP 'scan.xml'
+          $log = Join-Path $env:RUNNER_TEMP 'scan.log'
+          bun test --timeout 30000 ./launcher.test.ts -t 'native Windows scan lists this process|the Windows process scan works when PATH' --reporter=junit --reporter-outfile="$report" 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE) { throw 'Windows scan tests failed' }
-          ./scripts/check-windows-tests.ps1 -Report "$env:RUNNER_TEMP\scan.xml" -Mode scans
+          ./scripts/check-windows-tests.ps1 -Report $report -Mode scans -Log $log
       - name: Confirm tests preserved the exact PR event tree
         run: node scripts/verify-tracked.mjs $env:GITHUB_SHA
       - name: Fetch pinned Firefox archive
@@ -111,6 +113,7 @@ jobs:
           "ALIASMODE_FIREFOX_ARCHIVE=$file" | Add-Content $env:GITHUB_ENV
       - run: bun run portable:build --debug
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features portable
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features managed-portable-slim
       - run: pwsh -NoProfile -File scripts/test-portable.ps1
       - name: Confirm the original portable check preserved tracked files
         run: node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo

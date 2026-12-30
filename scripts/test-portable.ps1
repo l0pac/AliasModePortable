@@ -86,28 +86,32 @@ if ($Slim) {
   foreach ($item in @{
       'bun.exe' = '3317ecb8c97997ad4e3e48faf133a2bc58feab9fb7c73d7551c7a2cfefa0934a'
       'node.exe' = '0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4'
+      'webgl_data.db' = 'd293cabe7b546bf4ac3a2fb6c3cb6aee9891910659299d61fa2c88944d38c45d'
     }.GetEnumerator()) {
     $file = Join-Path "$out\runtime" $item.Key
-    if ((Get-FileHash -LiteralPath $file).Hash -ne $item.Value) { throw 'Runtime pin mismatch' }
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $item.Value) { throw "Runtime pin mismatch for $($item.Key)" }
     $size = (Get-Item $file).Length
     $writer = Open-RuntimeTestWriter $file 'Append'
     try { $writer.WriteByte(0) } finally { $writer.Dispose() }
-    & $sidecar list 2>$null
-    if (!$LASTEXITCODE) { throw 'CLI accepted corrupt runtime' }
-    & "$out\AliasModeUpdate.exe" status 2>$null
-    if (!$LASTEXITCODE) { throw 'Updater accepted corrupt runtime' }
-    $writer = Open-RuntimeTestWriter $file 'Open'
-    try { $writer.SetLength($size) } finally { $writer.Dispose() }
+    try {
+      & $sidecar list 2>$null
+      if (!$LASTEXITCODE) { throw "CLI accepted corrupt runtime file $($item.Key)" }
+      & "$out\AliasModeUpdate.exe" status 2>$null
+      if (!$LASTEXITCODE) { throw "Updater accepted corrupt runtime file $($item.Key)" }
+    } finally {
+      $writer = Open-RuntimeTestWriter $file 'Open'
+      try { $writer.SetLength($size) } finally { $writer.Dispose() }
+    }
     $alias = Join-Path $base 'linked.exe'
     New-Item -ItemType HardLink -Path $alias -Target $file | Out-Null
     try {
       & "$out\aliasmode-mcp.exe" version 2>$null
-      if (!$LASTEXITCODE) { throw 'MCP accepted linked runtime' }
+      if (!$LASTEXITCODE) { throw "MCP accepted linked runtime file $($item.Key)" }
     } finally { [IO.File]::Delete($alias) }
   }
   $assets = @("$out\slim\AliasModeUpdate.js", "$active\app\playwright\agent\sidecar.js",
     "$out\slim\fingerprint-network-definition.zip", "$out\slim\input-network-definition.zip",
-    "$out\slim\header-network-definition.zip", "$out\slim\webgl_data.db")
+    "$out\slim\header-network-definition.zip")
   foreach ($target in $assets) {
     $original = [IO.File]::ReadAllBytes($target)
     try {
@@ -132,7 +136,7 @@ if ($Slim) {
     } finally { [IO.Directory]::Delete($cache) }
   } finally { [IO.Directory]::Move($saved, $cache) }
   if (Get-ChildItem "$active\data" -Force) { throw 'Runtime preparation initialized data' }
-  'PASS - verified first download, offline refusal, corrupt and linked images denied, data empty'
+  'PASS - verified first download, offline refusal, corrupt and linked runtime files denied, data empty'
 }
 if (!$Managed) { New-Item -ItemType Directory -Path "$active\data" | Out-Null }
 $pointer | ConvertTo-Json | Set-Content -LiteralPath "$active\data\storage-location.json" -Encoding utf8NoBOM

@@ -22,8 +22,8 @@ const expectedIp = process.env.ALIASMODE_LIVE_PROXY_IP?.trim() ?? "";
 const headless = process.env.ALIASMODE_LIVE_HEADFUL !== "1";
 const proxyStartupUrl = process.env.ALIASMODE_EGRESS_ENDPOINTS?.split(",")[0]?.trim() || "https://api.ipify.org?format=json";
 const configured = Boolean(binary && binarySha256 && proxyHost && proxyPort && proxyUser && proxyPass && expectedIp);
-const liveTest = configured ? test : test.skip;
-const cloudLiveTest = configured ? test : test.skip;
+const liveTest = configured ? test : undefined;
+const cloudLiveTest = configured ? test : undefined;
 
 function removeTestRoot(root: string): void {
   try {
@@ -204,15 +204,15 @@ async function exerciseCloudThrough(type: "http" | "socks5"): Promise<void> {
   }
 }
 
-cloudLiveTest("real Cloud lifecycle restores through authenticated HTTP", async () => {
+cloudLiveTest?.("real Cloud lifecycle restores through authenticated HTTP", async () => {
   await exerciseCloudThrough("http");
 }, 240_000);
 
-cloudLiveTest("real Cloud lifecycle restores through authenticated SOCKS5", async () => {
+cloudLiveTest?.("real Cloud lifecycle restores through authenticated SOCKS5", async () => {
   await exerciseCloudThrough("socks5");
 }, 240_000);
 
-liveTest("real AliasMode launch authenticates and browses through SOCKS5", async () => {
+liveTest?.("real AliasMode launch authenticates and browses through SOCKS5", async () => {
   const run = await launchThrough("socks5");
   try {
     expect(run.ip).toBe(expectedIp);
@@ -221,7 +221,7 @@ liveTest("real AliasMode launch authenticates and browses through SOCKS5", async
   }
 }, 120_000);
 
-liveTest("real AliasMode launch authenticates and browses through HTTP", async () => {
+liveTest?.("real AliasMode launch authenticates and browses through HTTP", async () => {
   const run = await launchThrough("http");
   try {
     expect(run.ip).toBe(expectedIp);
@@ -230,10 +230,10 @@ liveTest("real AliasMode launch authenticates and browses through HTTP", async (
   }
 }, 120_000);
 
-liveTest("wrong SOCKS5 credentials block browser egress", async () => {
+liveTest?.("wrong SOCKS5 credentials block browser egress", async () => {
   await expectWrongCredentialsToFail("socks5");
 }, 120_000);
 
-liveTest("wrong HTTP credentials block browser egress", async () => {
+liveTest?.("wrong HTTP credentials block browser egress", async () => {
   await expectWrongCredentialsToFail("http");
 }, 120_000);

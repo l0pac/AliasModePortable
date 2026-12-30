@@ -67,8 +67,8 @@ test("pending sync queue encrypts close payloads at rest and decrypts for the sa
 
 // Windows refuses to delete or rename a database that a closed queue still
 // holds open. Linux shows the same leak as an open descriptor, so it fails here too.
-const linuxTest = process.platform === "linux" ? test : test.skip;
-linuxTest("pending sync queue close releases the database file after transactions ran", () => {
+const linuxTest = process.platform === "linux" ? test : undefined;
+linuxTest?.("pending sync queue close releases the database file after transactions ran", () => {
   const state = queue();
   state.queue.enqueue({
     accountId: "account1",

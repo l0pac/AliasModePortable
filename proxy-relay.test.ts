@@ -464,7 +464,7 @@ test("a loopback or bypass-listed upstream never goes through the proxy software
 
 const lanAddress = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
 
-test.skipIf(!lanAddress)("an upstream that answers directly stays direct; one that hangs up unanswered moves to the proxy software", async () => {
+if (lanAddress) test("an upstream that answers directly stays direct; one that hangs up unanswered moves to the proxy software", async () => {
   const up = await fakeUpstream(true, "hi", "0.0.0.0");
   const hop = await fakeProxySoftware(up.port);
   const direct = await startProxyRelay(

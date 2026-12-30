@@ -11,6 +11,8 @@ on:
       - scripts/windows-test-temp.ps1
       - scripts/windows-test-exclusions.json
       - scripts/check-windows-tests.ps1
+      - scripts/check-test-suite.mjs
+      - scripts/upstream-windows.ps1
       - scripts/verify-tracked.mjs
       - scripts/prepare-windows-bundle.ts
       - scripts/build-portable.ts

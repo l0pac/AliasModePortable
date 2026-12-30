@@ -56,7 +56,7 @@ import { SessionRestoreError } from "./session.ts";
 import type { FingerprintSample } from "./diagnose.ts";
 import { handleUiRequest } from "./ui.ts";
 
-const linuxTest = process.platform === "win32" ? test.skip : test;
+const linuxTest = process.platform === "win32" ? undefined : test;
 
 /** Unit tests use fake executables, hosts, and CDP fleets. */
 class Launcher extends ProductionLauncher {
@@ -1773,7 +1773,7 @@ test("tasklist image parser ignores localized status text", () => {
   ].join("\r\n"))).toEqual(new Set(["chrome.exe", "cloakbrowser.exe"]));
 });
 
-linuxTest("exact process matching adopts Linux deleted executables and quarantines wrong binaries", () => {
+linuxTest?.("exact process matching adopts Linux deleted executables and quarantines wrong binaries", () => {
   const identity = {
     profileId: "k1d0cd11",
     debugPort: 9333,
@@ -1971,24 +1971,28 @@ test("native Windows process structures decode into exact identity fields", () =
   expect(decodeWindowsCommandLine(buffer, 0x10000)).toBe("");
 });
 
-test.skipIf(process.platform === "win32")("the native Windows scan throws off Windows so the WMI fallback runs", () => {
-  expect(() => readWindowsProcessSnapshotNative()).toThrow();
-});
+if (process.platform !== "win32") {
+  test("the native Windows scan throws off Windows so the WMI fallback runs", () => {
+    expect(() => readWindowsProcessSnapshotNative()).toThrow();
+  });
+}
 
-test.skipIf(process.platform !== "win32")("native Windows scan lists this process with the same fields as WMI", async () => {
-  const native = readWindowsProcessSnapshotNative();
-  expect(native.incomplete).toBe(false);
-  const self = native.records.find((record) => record.pid === process.pid);
-  expect(self?.executablePath).toBeTruthy();
-  expect(self?.commandLine).toBeTruthy();
-  expect(self?.parentPid).toBeGreaterThan(0);
-  const wmi = await readWindowsProcessSnapshotWmi();
-  const wmiSelf = wmi?.records.find((record) => record.pid === process.pid);
-  // WMI may report a different letter case for the same path; every matcher compares paths case-insensitively.
-  expect(wmiSelf?.executablePath?.toLowerCase()).toBe(self!.executablePath!.toLowerCase());
-  expect(wmiSelf?.commandLine).toBe(self!.commandLine);
-  expect(wmiSelf?.processName).toBe(self!.processName);
-}, 90_000);
+if (process.platform === "win32") {
+  test("native Windows scan lists this process with the same fields as WMI", async () => {
+    const native = readWindowsProcessSnapshotNative();
+    expect(native.incomplete).toBe(false);
+    const self = native.records.find((record) => record.pid === process.pid);
+    expect(self?.executablePath).toBeTruthy();
+    expect(self?.commandLine).toBeTruthy();
+    expect(self?.parentPid).toBeGreaterThan(0);
+    const wmi = await readWindowsProcessSnapshotWmi();
+    const wmiSelf = wmi?.records.find((record) => record.pid === process.pid);
+    // WMI may report a different letter case for the same path; every matcher compares paths case-insensitively.
+    expect(wmiSelf?.executablePath?.toLowerCase()).toBe(self!.executablePath!.toLowerCase());
+    expect(wmiSelf?.commandLine).toBe(self!.commandLine);
+    expect(wmiSelf?.processName).toBe(self!.processName);
+  }, 90_000);
+}
 
 test("background Windows utility spawns hide their console windows", () => {
   const launcherSource = readFileSync(join(import.meta.dir, "launcher.ts"), "utf8");
@@ -5296,18 +5300,20 @@ test("a fresh launch refuses to spawn after an inconclusive profile-dir scan", a
   rmSync(dataRoot, { recursive: true, force: true });
 });
 
-(process.platform === "win32" ? test : test.skip)("the Windows process scan works when PATH has no PowerShell folder", async () => {
-  // A failed scan stops every saved profile with browser_launch/profile_directory.
-  const env: Record<string, string | undefined> = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"),
-  );
-  env.PATH = (process.env.PATH ?? "").split(";").filter((dir) => !/WindowsPowerShell/i.test(dir)).join(";");
-  const child = Bun.spawn([
-    process.execPath, "-e",
-    'const { readHostProcessSnapshot } = await import("./launcher.ts"); process.stdout.write(String((await readHostProcessSnapshot()) !== null));',
-  ], { cwd: import.meta.dir, env, stdout: "pipe", stderr: "ignore" });
-  expect(await new Response(child.stdout).text()).toBe("true");
-}, 120_000);
+if (process.platform === "win32") {
+  test("the Windows process scan works when PATH has no PowerShell folder", async () => {
+    // A failed scan stops every saved profile with browser_launch/profile_directory.
+    const env: Record<string, string | undefined> = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"),
+    );
+    env.PATH = (process.env.PATH ?? "").split(";").filter((dir) => !/WindowsPowerShell/i.test(dir)).join(";");
+    const child = Bun.spawn([
+      process.execPath, "-e",
+      'const { readHostProcessSnapshot } = await import("./launcher.ts"); process.stdout.write(String((await readHostProcessSnapshot()) !== null));',
+    ], { cwd: import.meta.dir, env, stdout: "pipe", stderr: "ignore" });
+    expect(await new Response(child.stdout).text()).toBe("true");
+  }, 120_000);
+}
 
 // --- fingerprint capture: bookkeeping that must never fail a launch ---
 

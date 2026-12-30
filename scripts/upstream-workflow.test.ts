@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -116,7 +117,8 @@ describe('upstream automation trust boundary', () => {
     expect(source).toContain("!startsWith(github.head_ref, 'upstream-import/')");
     for (const path of ['.github/workflows/isolated-windows-pr.yml', '.github/workflows/portable.yml',
       '.github/workflows/upstream-*.yml', 'scripts/upstream-*', 'scripts/windows-test-temp.ps1',
-      'scripts/check-windows-tests.ps1', 'scripts/windows-test-exclusions.json', 'scripts/verify-tracked.mjs']) {
+      'scripts/check-windows-tests.ps1', 'scripts/check-test-suite.mjs', 'scripts/windows-test-exclusions.json',
+      'scripts/upstream-windows.ps1', 'scripts/verify-tracked.mjs']) {
       expect(source).toContain('      - ' + path);
     }
     expect(source).toContain('permissions:\n  contents: read');
@@ -161,7 +163,8 @@ describe('upstream automation trust boundary', () => {
     for (const step of ['bun-windows-x64-baseline.zip', '23f2df1f40d963e5b6104e1a565df992aab8968da5004f460617073843b8b8be',
       'rustc -Vv', 'rustup show active-toolchain', 'bun install --frozen-lockfile', 'bun test --reporter=junit',
       'check-windows-tests.ps1', 'bun run typecheck', 'bun run i18n:locales:check', 'desktop:prepare',
-      'cargo fmt', 'cargo test --locked', '--features managed-portable', 'Assert-ExactTree --after-cargo',
+      'cargo fmt', "foreach ($feature in 'managed-portable', 'managed-portable-slim')",
+      'cargo test --locked --manifest-path src-tauri/Cargo.toml --features $feature', 'Assert-ExactTree --after-cargo',
       'bun run portable:build --managed --slim', '--record-tree', 'package-managed.ts" $name $sha --slim',
       'test-portable.ps1" -Managed -Package "dist/$name.unpacked" -Slim', 'ZIP changed after verification']) {
       expect(script).toContain(step);
@@ -170,7 +173,20 @@ describe('upstream automation trust boundary', () => {
     for (const source of [script, workflow('portable.yml'), workflow('portable-package.yml'), workflow('firefox-compatibility.yml')]) {
       expect(source).toContain('aliasmode-runtime-' + pin.version + '-r3');
     }
-    expect(workflow('portable.yml')).toContain('check-windows-tests.ps1 -Report');
+    const portable = workflow('portable.yml');
+    expect(portable).toContain('check-windows-tests.ps1 -Report');
+    for (const feature of ['portable', 'managed-portable-slim']) {
+      expect(portable).toContain('cargo test --manifest-path src-tauri/Cargo.toml --locked --features ' + feature + '\n');
+    }
+    const cargo = readFileSync(join(import.meta.dir, '../src-tauri/Cargo.toml'), 'utf8');
+    const linux = cargo.split(`[target.'cfg(target_os = "linux")'.dependencies]`)[1]?.split('[')[0];
+    expect(linux).toMatch(/^tar = "0\.4\.\d+"$/m);
+    const slim = readFileSync(join(import.meta.dir, '../src-tauri/src/slim.rs'), 'utf8');
+    const hash = /const WEBGL_DATA_SHA256: &str = "([a-f0-9]{64})"/.exec(slim)?.[1];
+    expect(hash).toBeDefined();
+    const smoke = readFileSync(join(import.meta.dir, 'test-portable.ps1'), 'utf8');
+    expect(smoke).toContain(`'webgl_data.db' = '${hash}'`);
+    expect(smoke).toContain("Open-RuntimeTestWriter $file 'Append'");
   });
 
   test('Firefox allocates Windows and Linux automatically, keeping the complete manual matrix', () => {
@@ -256,33 +272,105 @@ describe('upstream automation trust boundary', () => {
     expect(source).not.toContain('secrets.');
   });
 
-  test('Windows suite accepts only documented inactive cases with both required process scans', () => {
-    const script = join(import.meta.dir, 'check-windows-tests.ps1');
+  test('platform suite policy rejects partial runs and distinguishes scan filters from skips', () => {
+    const script = join(import.meta.dir, 'check-test-suite.mjs');
     const policy = JSON.parse(readFileSync(join(import.meta.dir, 'windows-test-exclusions.json'), 'utf8'));
-    expect(policy).toHaveLength(30);
+    expect(policy.linuxRequired).toHaveLength(23);
+    expect(policy.windowsRequired).toHaveLength(2);
+    expect(policy.optIn).toHaveLength(7);
+    expect(policy.commonRequired.map((item: { file: string }) => item.file)).toEqual(['ports.test.ts', 'proxy-relay.test.ts']);
+    expect(policy.minimumPassed).toEqual({ windows: 2554, linux: 2575 });
+    const identities = [...policy.linuxRequired, ...policy.windowsRequired, ...policy.optIn, ...policy.commonRequired]
+      .map(({ file, name }: { file: string; name: string }) => `${file} | ${name}`);
+    expect(new Set(identities).size).toBe(identities.length);
+    const platformIdentities = [...policy.linuxRequired, ...policy.windowsRequired]
+      .map(({ file, name }: { file: string; name: string }) => `${file} | ${name}`).sort();
+    expect(createHash('sha256').update(platformIdentities.join('\n')).digest('hex'))
+      .toBe('53013423a118148d3596c682e3cb104d31c3369e82d58abd1140183601be14e5');
     expect(readFileSync(script, 'utf8')).toContain('xfail|xpass');
+    for (const file of ['launcher.test.ts', 'pending-sync.test.ts', 'store.test.ts', 'playwright-runtime.test.ts',
+      'autofill-browser.test.ts', 'proxy-live.test.ts', 'ports.test.ts', 'proxy-relay.test.ts']) {
+      expect(readFileSync(join(import.meta.dir, '..', file), 'utf8')).not.toMatch(/test\.skip|skipIf/);
+    }
+    const ci = workflow('ci.yml');
+    expect(ci).toContain('--platform linux');
+    expect(ci).toContain('check-windows-tests.ps1 -Report $report -Mode strict -Log $log');
     const cwd = mkdtempSync(join(tmpdir(), 'windows-suite-'));
     const report = join(cwd, 'report.xml'), log = join(cwd, 'suite.log');
-    const scans = ['native Windows scan lists this process with the same fields as WMI',
-      'the Windows process scan works when PATH has no PowerShell folder'];
-    const run = (mode = 'isolated', skipped = policy, passed = scans, suffix = '') => {
-      const rows = passed.map(name => `<testcase file="launcher.test.ts" name="${name}" assertions="1"/>`);
-      for (const {file, name} of skipped) rows.push(`<testcase file="${file}" name="${name}"><skipped/></testcase>`);
-      writeFileSync(report, `<testsuites tests="${rows.length}" failures="0" skipped="${skipped.length}"><testsuite><testsuite>${rows.join('')}</testsuite></testsuite></testsuites>`);
-      writeFileSync(log, `${passed.length} pass\n${skipped.length} skip\n0 fail\n${suffix}`);
-      return spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Report', report, '-Log', log, '-Mode', mode],
-        { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    type Entry = { file: string; name: string };
+    const scans: Entry[] = policy.windowsRequired;
+    const full = (platform: 'windows' | 'linux'): Entry[] => {
+      const required = [...policy[platform + 'Required'], ...policy.commonRequired];
+      return [...required, ...Array.from({ length: policy.minimumPassed[platform] - required.length },
+        (_, index) => ({ file: 'fixture.test.ts', name: 'case ' + index }))];
+    };
+    const env = { ...process.env, GITHUB_STEP_SUMMARY: '' };
+    const run = (platform: string, mode: string, passed: Entry[], options: {
+      skipped?: Entry; suffix?: string; edit?: (xml: string) => string;
+    } = {}) => {
+      const rows = passed.map(({ file, name }) => `<testcase file="${file}" name="${name}" assertions="1"/>`);
+      const skipped = options.skipped;
+      if (skipped) rows.push(`<testcase file="${skipped.file}" name="${skipped.name}"><skipped /></testcase>`);
+      const xml = `<testsuites tests="${rows.length}" failures="0" errors="0" skipped="${Number(!!skipped)}"><testsuite><testsuite>${rows.join('')}</testsuite></testsuite></testsuites>`;
+      writeFileSync(report, options.edit ? options.edit(xml) : xml);
+      writeFileSync(log, `${passed.length} pass\n0 fail\n${options.suffix ?? ''}`);
+      return spawnSync(process.execPath, [script, '--platform', platform, '--mode', mode, '--report', report, '--log', log],
+        { cwd, encoding: 'utf8', windowsHide: true, env });
     };
     try {
-      const ok = run();
+      // Stand in for a candidate checkout with its own checker and policy.
+      mkdirSync(join(cwd, 'scripts'));
+      writeFileSync(join(cwd, 'scripts/check-test-suite.mjs'), 'process.exit(37)');
+      writeFileSync(join(cwd, 'scripts/windows-test-exclusions.json'), '{}');
+      const filtered = { file: 'launcher.test.ts', name: 'unrelated' };
+      const ok = run('windows', 'scans', scans, { skipped: filtered, suffix: '1 filtered out' });
       expect(ok.status, ok.stderr).toBe(0);
-      expect(run('strict').status).not.toBe(0);
-      expect(run('strict', []).status).toBe(0);
-      expect(run('isolated', [{ ...policy[0], file: 'another.test.ts' }, ...policy.slice(1)]).status).not.toBe(0);
-      expect(run('isolated', [...policy, policy[0]]).status).not.toBe(0);
-      expect(run('isolated', policy, scans.slice(1)).status).not.toBe(0);
-      expect(run('isolated', policy, scans, 'XPASS').status).not.toBe(0);
-      expect(run('isolated', policy, scans, '1 fail').status).not.toBe(0);
+      const wrapper = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', join(import.meta.dir, 'check-windows-tests.ps1'),
+        '-Report', report, '-Mode', 'scans', '-Log', log], { cwd, encoding: 'utf8', windowsHide: true, env });
+      expect(wrapper.status, wrapper.stderr).toBe(0);
+      expect(wrapper.stdout).toContain('Bun tests passed 2');
+      expect(run('windows', 'scans', scans, { skipped: filtered }).status).not.toBe(0);
+      expect(run('windows', 'scans', scans).status).toBe(0);
+      expect(run('windows', 'scans', scans.slice(1)).status).not.toBe(0);
+      expect(run('windows', 'scans', [...scans, filtered]).status).not.toBe(0);
+      for (const mode of ['strict', 'isolated']) {
+        expect(run('windows', mode, scans).status).not.toBe(0);
+      }
+      for (const platform of ['windows', 'linux'] as const) {
+        const suite = full(platform);
+        const result = run(platform, 'strict', suite);
+        expect(result.status, result.stderr).toBe(0);
+        expect(run(platform, 'strict', suite.slice(0, -1)).status).not.toBe(0);
+        expect(run(platform, 'strict', suite.slice(1).concat(filtered)).status).not.toBe(0);
+        for (const network of policy.commonRequired) {
+          const missing = suite.filter(item => item !== network).concat(filtered);
+          expect(run(platform, 'strict', missing).status).not.toBe(0);
+          expect(run(platform, 'strict', [...suite, network]).status).not.toBe(0);
+        }
+      }
+      const windows = full('windows');
+      expect(run('windows', 'isolated', windows).status).toBe(0);
+      expect(run('windows', 'isolated', windows.slice(0, -1)).status).not.toBe(0);
+      expect(run('windows', 'strict', [...windows, policy.linuxRequired[0]]).status).not.toBe(0);
+      expect(run('windows', 'strict', [...windows, policy.optIn[0]]).status).not.toBe(0);
+      expect(run('windows', 'strict', windows, { skipped: filtered, suffix: '1 filtered out' }).status).not.toBe(0);
+      for (const suffix of ['XPASS', 'xfail', '1 fail', '1 skip']) {
+        expect(run('windows', 'isolated', windows, { suffix }).status).not.toBe(0);
+      }
+      for (const edit of [
+        (xml: string) => xml.replace('assertions="1"', 'assertions="0"'),
+        (xml: string) => xml.replace('assertions="1"', ''),
+        (xml: string) => xml.replace(`name="${scans[1]!.name}" assertions="1"`, `name="${scans[1]!.name}" assertions="0"`),
+        (xml: string) => xml.replace('/>', '><failure message="failed"/></testcase>'),
+        (xml: string) => xml.replace('</testsuite>', '<error/></testsuite>'),
+        (xml: string) => xml.replace('<testsuite>', '<testsuite errors="1">'),
+      ]) {
+        expect(run('windows', 'scans', scans, { edit }).status).not.toBe(0);
+        expect(run('windows', 'strict', windows, { edit }).status).not.toBe(0);
+      }
+      writeFileSync(log, ['launcher.test.ts:', ...scans.map(item => '(pass) ' + item.name), '2 pass', '0 fail'].join('\n'));
+      expect(spawnSync(process.execPath, [script, '--platform', 'windows', '--mode', 'strict', '--log', log],
+        { cwd, encoding: 'utf8', windowsHide: true, env }).status).not.toBe(0);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   }, 60000);
 

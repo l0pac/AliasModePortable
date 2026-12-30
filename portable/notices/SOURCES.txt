@@ -98,18 +98,28 @@ for CC0 see CC0-1.0.txt. Package declarations and code headers still apply.
 camoufox-js 0.12.0 (MPL 2.0) package and source from npm provenance:
 https://registry.npmjs.org/camoufox-js/-/camoufox-js-0.12.0.tgz
 https://github.com/apify/camoufox-js/archive/3fe80d8448653d8dc1a2c186c7506f89e74c4ed4.tar.gz
+Slim downloads this exact npm archive on first use. Its SHA-512 SRI is pinned
+in bun.lock; dist/data-files/webgl_data.db is extracted without running npm
+and checked against SHA-256
+D293CABE7B546BF4AC3A2FB6C3CB6AEE9891910659299D61FA2C88944D38C45D.
+It is atomically stored under runtime/ and is not included in Slim ZIPs.
 caniuse-lite 1.0.30001810 by Ben Briggs, based on Can I use data
 by Alexis Deveria and contributors (https://caniuse.com/), CC BY 4.0.
 https://github.com/browserslist/caniuse-lite
 https://creativecommons.org/licenses/by/4.0/
 Parts of the compact data and unpacker are bundled into the application.
 
-Slim-specific bundled assets are the fingerprint-network-definition.zip,
-input-network-definition.zip, header-network-definition.zip and webgl_data.db
-files under slim/. The Slim build embeds their SHA-256 values, plus the hashes
-of its sidecar and updater bundles, in the generated native helper; see
-scripts/build-portable.ts and src-tauri/src/slim.rs. Slim's Node archive and
-executable hashes are listed with their download source above. Bun's archive
-and executable hashes are listed with the Bun source above.
+Slim-specific bundled assets are fingerprint-network-definition.zip from
+fingerprint-generator 2.1.88 (Apache-2.0), and input-network-definition.zip
+and header-network-definition.zip from header-generator 2.1.88 (Apache-2.0).
+Their npm source archives are:
+https://registry.npmjs.org/fingerprint-generator/-/fingerprint-generator-2.1.88.tgz
+https://registry.npmjs.org/header-generator/-/header-generator-2.1.88.tgz
+Slim embeds SHA-256 values for these three files and hashes for its sidecar
+and updater bundles in the generated native helper; see
+scripts/build-portable.ts and src-tauri/src/slim.rs. The WebGL database is
+downloaded and verified separately as described above. Slim's Node archive
+and executable hashes are listed with their download source above. Bun's
+archive and executable hashes are listed with the Bun source above.
 The presence of full-package notices in this shared inventory does not mean
 that the corresponding full-package binaries or engines ship in Slim.

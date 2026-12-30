@@ -59,7 +59,11 @@ jobs:
           toolchain: 1.89
           components: rustfmt
       - run: bun install --frozen-lockfile
-      - run: bun test
+      - name: Run and account for the complete Linux Bun suite
+        run: |
+          set -o pipefail
+          bun test --reporter=junit --reporter-outfile="$RUNNER_TEMP/bun-tests.xml" --timeout 30000 2>&1 | tee "$RUNNER_TEMP/bun-tests.log"
+          node scripts/check-test-suite.mjs --platform linux --report "$RUNNER_TEMP/bun-tests.xml" --log "$RUNNER_TEMP/bun-tests.log"
       - run: bun run typecheck
       - run: bun run i18n:locales:check
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -808,7 +812,14 @@ jobs:
           workspaces: src-tauri -> target
           cache-on-failure: true
       - run: bun install --frozen-lockfile
-      - run: bun test
+      - name: Run and account for the complete Windows Bun suite
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'bun-tests.xml'
+          $log = Join-Path $env:RUNNER_TEMP 'bun-tests.log'
+          bun test --reporter=junit --reporter-outfile="$report" --timeout 30000 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE) { throw 'Bun test suite failed' }
+          ./scripts/check-windows-tests.ps1 -Report $report -Mode strict -Log $log
       - uses: actions/download-artifact@v4
         with:
           name: aliasmode-windows-prepared

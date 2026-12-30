@@ -56,6 +56,8 @@ async function slimBundles(trustJson: string) {
         }));
         builder.onLoad({ filter: /\.(zip|db)$/ }, ({ path }) => {
           const name = basename(path);
+          if (name === "webgl_data.db") return { loader: "js", contents: `import {dirname,join} from "node:path";
+            export default join(dirname(process.execPath),${JSON.stringify(name)});` };
           const bytes = readFileSync(path);
           if (assets.has(name) && !assets.get(name)!.equals(bytes)) throw new Error("Duplicate asset " + name);
           assets.set(name, bytes);
