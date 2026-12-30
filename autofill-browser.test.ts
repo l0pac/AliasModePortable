@@ -10,7 +10,7 @@ import type { Profile } from "./types.ts";
 
 // Opt-in like proxy-live.test.ts. Uses only synthetic accounts and intercepted pages.
 const browserPath = process.env.ALIASMODE_AUTOFILL_BROWSER;
-const browserTest = browserPath ? test : test.skip;
+const browserTest = browserPath ? test : undefined;
 
 // Records what page scripts could see: every DOM change outside the app and every input event.
 const PAGE_PROBE = `(() => {
@@ -65,7 +65,7 @@ async function expectOnlyTyping(page: Page, typed: string) {
   expect(presses("keyup")).toBe(presses("keydown"));
 }
 
-browserTest("profile extension fills multi-step React forms, new tabs and surviving browsers", async () => {
+browserTest?.("profile extension fills multi-step React forms, new tabs and surviving browsers", async () => {
   const root = mkdtempSync(join(tmpdir(), "aliasmode-autofill-browser-"));
   const db = join(root, "profiles.sqlite");
   writeFileSync(join(root, "config.json"), JSON.stringify({ version: 1, mode: "local", localAnalytics: false }));

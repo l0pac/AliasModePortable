@@ -21,7 +21,7 @@ async function fakePackagedNode(root: string): Promise<void> {
   await writeFile(join(root, "node", PACKAGED_NODE), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
 }
 
-const bunAsNodeTest = process.platform === "win32" ? test.skip : test;
+const bunAsNodeTest = process.platform === "win32" ? undefined : test;
 
 test("Firefox and Chromium captures distinguish a closed window from a live blank page", async () => {
   for (const nativeStorage of [true, false]) {
@@ -308,7 +308,7 @@ test("worker distinguishes success output with a nonzero exit", async () => {
   expect(JSON.stringify(error)).not.toContain("sentinel");
 });
 
-bunAsNodeTest("bootstrap returns a structured error when the worker cannot load", async () => {
+  bunAsNodeTest?.("bootstrap returns a structured error when the worker cannot load", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-bootstrap-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -332,7 +332,7 @@ test("source worker loads pinned dependencies under Node from PATH", async () =>
   expect(error).toMatchObject({ code: "invalid_request" });
 });
 
-bunAsNodeTest("importing the worker has no stdin or stdout side effects", async () => {
+bunAsNodeTest?.("importing the worker has no stdin or stdout side effects", async () => {
   const worker = pathToFileURL(join(import.meta.dir, "playwright-worker.mjs")).href;
   const child = Bun.spawn(["node", "--input-type=module", "--eval", `await import(${JSON.stringify(worker)})`], {
     stdout: "pipe",
@@ -841,7 +841,7 @@ test("a Chromium capture reads a site tab's storage in an isolated world, not in
   expect(calls).toContain("Runtime.evaluate");
 });
 
-bunAsNodeTest("worker imports all sites without replacing existing cookies and restores complete Cloud jars", async () => {
+bunAsNodeTest?.("worker imports all sites without replacing existing cookies and restores complete Cloud jars", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-cookie-import-"));
   const existing = { name: "session", value: "rotated", domain: "example.org", path: "/", secure: true };
   const partitioned = { ...existing, domain: "example.net", partitionKey: "https://example.org", _crHasCrossSiteAncestor: true };
@@ -906,7 +906,7 @@ bunAsNodeTest("worker imports all sites without replacing existing cookies and r
   }
 });
 
-bunAsNodeTest("worker adds exactly one cookie without clearing the live jar", async () => {
+bunAsNodeTest?.("worker adds exactly one cookie without clearing the live jar", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-cookie-add-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -972,7 +972,7 @@ test("installed Playwright storage source uses the supported direct export shape
   expect(() => new (StorageScript())(false)).not.toThrow();
 });
 
-bunAsNodeTest("installed worker loads its packaged ESM dependency", async () => {
+bunAsNodeTest?.("installed worker loads its packaged ESM dependency", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-layout-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -993,7 +993,7 @@ bunAsNodeTest("installed worker loads its packaged ESM dependency", async () => 
   }
 });
 
-bunAsNodeTest("worker retries until the persistent context appears without creating an incognito context", async () => {
+bunAsNodeTest?.("worker retries until the persistent context appears without creating an incognito context", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-delayed-context-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1025,7 +1025,7 @@ bunAsNodeTest("worker retries until the persistent context appears without creat
   }
 });
 
-bunAsNodeTest("search provider uses the managed browser and closes only its temporary settings page", async () => {
+bunAsNodeTest?.("search provider uses the managed browser and closes only its temporary settings page", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-search-provider-managed-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1129,7 +1129,7 @@ bunAsNodeTest("search provider uses the managed browser and closes only its temp
   }
 });
 
-bunAsNodeTest("profile card setup preserves a minimized browser window", async () => {
+bunAsNodeTest?.("profile card setup preserves a minimized browser window", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-profile-card-window-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1263,7 +1263,7 @@ bunAsNodeTest("profile card setup preserves a minimized browser window", async (
   }
 });
 
-bunAsNodeTest("worker restore failures preserve operation and outcome details", async () => {
+bunAsNodeTest?.("worker restore failures preserve operation and outcome details", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-error-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1298,7 +1298,7 @@ bunAsNodeTest("worker restore failures preserve operation and outcome details", 
   }
 });
 
-bunAsNodeTest("capture failures identify connection, context, cookies, and detach without raw errors", async () => {
+bunAsNodeTest?.("capture failures identify connection, context, cookies, and detach without raw errors", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-capture-stages-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1339,7 +1339,7 @@ bunAsNodeTest("capture failures identify connection, context, cookies, and detac
   }
 });
 
-bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed captures, and restores safely", async () => {
+bunAsNodeTest?.("worker captures arbitrary web sessions, rejects malformed captures, and restores safely", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-web-session-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1483,7 +1483,7 @@ bunAsNodeTest("worker captures arbitrary web sessions, rejects malformed capture
   }
 });
 
-bunAsNodeTest("worker replaces stale pages and attempts every restored tab after a failure", async () => {
+bunAsNodeTest?.("worker replaces stale pages and attempts every restored tab after a failure", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-tabs-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1554,7 +1554,7 @@ bunAsNodeTest("worker replaces stale pages and attempts every restored tab after
   }
 });
 
-bunAsNodeTest("worker reuses startup pages and removes only the exact first-run page", async () => {
+bunAsNodeTest?.("worker reuses startup pages and removes only the exact first-run page", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-first-run-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1655,7 +1655,7 @@ bunAsNodeTest("worker reuses startup pages and removes only the exact first-run 
   }
 });
 
-bunAsNodeTest("worker leaves Telegram unread when its IndexedDB read fails and applies empty tombstones", async () => {
+bunAsNodeTest?.("worker leaves Telegram unread when its IndexedDB read fails and applies empty tombstones", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-telegram-tombstone-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1747,7 +1747,7 @@ bunAsNodeTest("worker leaves Telegram unread when its IndexedDB read fails and a
   }
 });
 
-bunAsNodeTest("worker captures current localStorage for a closed known origin", async () => {
+bunAsNodeTest?.("worker captures current localStorage for a closed known origin", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-closed-origin-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -1852,7 +1852,7 @@ bunAsNodeTest("worker captures current localStorage for a closed known origin", 
   }
 });
 
-bunAsNodeTest("worker proves hidden target identity through marker collisions and cleans independently", async () => {
+bunAsNodeTest?.("worker proves hidden target identity through marker collisions and cleans independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-hidden-proof-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -2087,7 +2087,7 @@ bunAsNodeTest("worker proves hidden target identity through marker collisions an
   }
 });
 
-bunAsNodeTest("worker preserves Telegram direct-CDP allowlists through a hidden target", async () => {
+bunAsNodeTest?.("worker preserves Telegram direct-CDP allowlists through a hidden target", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-closed-telegram-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -2233,7 +2233,7 @@ bunAsNodeTest("worker preserves Telegram direct-CDP allowlists through a hidden 
   }
 });
 
-bunAsNodeTest("worker falls back safely when a live page changes origin during capture", async () => {
+bunAsNodeTest?.("worker falls back safely when a live page changes origin during capture", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-origin-race-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });
@@ -2328,7 +2328,7 @@ bunAsNodeTest("worker falls back safely when a live page changes origin during c
   }
 });
 
-bunAsNodeTest("worker leaves an attached Telegram page unread when it cannot be read", async () => {
+bunAsNodeTest?.("worker leaves an attached Telegram page unread when it cannot be read", async () => {
   const root = await mkdtemp(join(tmpdir(), "aliasmode-worker-telegram-capture-"));
   try {
     await mkdir(join(root, "node"), { recursive: true });

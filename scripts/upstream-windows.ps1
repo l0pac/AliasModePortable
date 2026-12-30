@@ -12,7 +12,7 @@ $verify = Join-Path $PSScriptRoot 'verify-tracked.mjs'
 # For a PR rehearsal both checkouts must match the head, not GitHub's merge commit.
 # Dispatch and schedule always keep the checks pinned to main.
 $checksSha = if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') { $sha } else { $env:GITHUB_SHA }
-$trusted = @($verify, "$PSScriptRoot/check-windows-tests.ps1", "$PSScriptRoot/windows-test-exclusions.json") |
+$trusted = @($verify, "$PSScriptRoot/check-windows-tests.ps1", "$PSScriptRoot/check-test-suite.mjs", "$PSScriptRoot/windows-test-exclusions.json") |
   Get-FileHash -Algorithm SHA256
 function Assert-ExactTree {
   node $verify $sha @args

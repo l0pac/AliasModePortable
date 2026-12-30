@@ -358,8 +358,8 @@ test("setGroup reassigns multiple profiles and ignores unknown ids", () => {
 
 // Windows refuses to delete or rename a database that a closed store still
 // holds open. Linux shows the same leak as an open descriptor, so it fails here too.
-const linuxTest = process.platform === "linux" ? test : test.skip;
-linuxTest("close releases the database file after transactions ran", () => {
+const linuxTest = process.platform === "linux" ? test : undefined;
+linuxTest?.("close releases the database file after transactions ran", () => {
   const dir = mkdtempSync(join(tmpdir(), "aliasmode-store-close-"));
   const path = join(dir, "profiles.sqlite");
   try {
