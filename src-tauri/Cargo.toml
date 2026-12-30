@@ -12,7 +12,7 @@ default-run = "aliasmode"
 # Fork-only distribution. Installed builds retain the original layout.
 portable = []
 managed-portable = ["portable"]
-managed-portable-slim = ["managed-portable", "dep:zip", "dep:flate2"]
+managed-portable-slim = ["managed-portable", "dep:zip", "dep:flate2", "dep:tar"]
 
 [[bin]]
 name = "slim-helper"
@@ -56,6 +56,7 @@ tauri-build = { version = "=2.6.3", features = [] }
 [dependencies]
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"], optional = true }
 flate2 = { version = "1.1.9", optional = true }
+tar = { version = "0.4.46", optional = true }
 hex = "0.4.3"
 rand = "0.9.2"
 reqwest = { version = "0.13.4", default-features = false, features = ["gzip", "json", "native-tls-no-alpn"] }
@@ -90,7 +91,6 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "1.1.9"
 libc = "0.2.189"
-tar = "0.4.46"
 
 [patch.crates-io]
 tauri-plugin-updater = { path = "../vendor/tauri-plugin-updater" }

@@ -50,7 +50,7 @@ export function checkPackage(root: string, sha: string, slim = false) {
   }
   if (slim) {
     const assets = ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
-      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"];
+      "input-network-definition.zip", "header-network-definition.zip"];
     exact(join(root, "slim"), assets);
     if (assets.some(file => !host.plain(join(root, "slim", file), false)) ||
         !host.plain(join(app, "playwright/agent/sidecar.js"), false) ||

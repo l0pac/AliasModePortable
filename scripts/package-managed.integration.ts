@@ -9,6 +9,16 @@ import { checkPackage } from "./package-managed.ts";
 import { checkNoticeInputs, writeNotices } from "./portable-notices.ts";
 
 test("reject placeholders and dirty sets, preserve the complete clean tree across ZIP extraction", () => {
+  const lockLine = readFileSync(resolve("bun.lock"), "utf8")
+    .split("\n")
+    .find(line => line.includes('"camoufox-js": ["camoufox-js@0.12.0"'));
+  expect(lockLine).toBeDefined();
+  const integrity = lockLine!.match(/"(sha512-[^"]+)"\s*\]/)?.[1];
+  expect(integrity).toBeDefined();
+  const lockedArchiveSha = Buffer.from(integrity!.slice("sha512-".length), "base64").toString("hex");
+  expect(readFileSync(resolve("src-tauri/src/slim.rs"), "utf8"))
+    .toContain(`const CAMOUFOX_ARCHIVE_SHA512: &str = "${lockedArchiveSha}";`);
+
   const testParent = resolve("dist");
   mkdirSync(testParent, { recursive: true });
   const cwd = realpathSync.native(mkdtempSync(join(testParent, "pm-")));
@@ -83,7 +93,7 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     expect(treeHash(root + ".unpacked")).toBe(digest);
     mkdirSync(join(root, "slim"));
     for (const name of ["AliasModeUpdate.js", "fingerprint-network-definition.zip",
-      "input-network-definition.zip", "header-network-definition.zip", "webgl_data.db"]) {
+      "input-network-definition.zip", "header-network-definition.zip"]) {
       writeFileSync(join(root, "slim", name), "fixture");
     }
     writeFileSync(join(appDir, "playwright/agent/sidecar.js"), "fixture");
@@ -92,10 +102,10 @@ test("reject placeholders and dirty sets, preserve the complete clean tree acros
     expect(checkSlim).toThrow("Unexpected Slim runtime layout");
     rmSync(join(appDir, "playwright/node"), { recursive: true });
     checkSlim();
-    const asset = join(root, "slim/webgl_data.db");
-    writeFileSync(asset, "");
-    expect(checkSlim).toThrow();
-    writeFileSync(asset, "fixture");
+    const externalAsset = join(root, "slim/webgl_data.db");
+    writeFileSync(externalAsset, "fixture");
+    expect(checkSlim).toThrow("Missing or unexpected");
+    unlinkSync(externalAsset);
     const sync = join(appDir, "playwright/synchronizer-worker.mjs");
     const worker = readFileSync(sync);
     unlinkSync(sync);

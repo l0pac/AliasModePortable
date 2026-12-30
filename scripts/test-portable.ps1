@@ -107,7 +107,7 @@ if ($Slim) {
   }
   $assets = @("$out\slim\AliasModeUpdate.js", "$active\app\playwright\agent\sidecar.js",
     "$out\slim\fingerprint-network-definition.zip", "$out\slim\input-network-definition.zip",
-    "$out\slim\header-network-definition.zip", "$out\slim\webgl_data.db")
+    "$out\slim\header-network-definition.zip")
   foreach ($target in $assets) {
     $original = [IO.File]::ReadAllBytes($target)
     try {

@@ -1,8 +1,8 @@
 //! Windows x64 bootstrap. No interpreter, shell, PATH lookup or package manager
-//! participates in fetching or verifying the two runtime images.
+//! participates in fetching or verifying runtime payloads.
 use crate::managed::{physical_exe, single_file};
 use reqwest::{redirect::Policy, Client};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::{
     env,
     ffi::OsString,
@@ -52,6 +52,12 @@ const NODE_JS: Image = Image {
     name: "node.exe",
     sha: "0d0f5e39f9f3d9587bc19f73eab3c2c9c4903fd02d6dbf9c853dd81b3d95fad4",
 };
+const WEBGL_DATA: &str = "webgl_data.db";
+const CAMOUFOX_URL: &str = "https://registry.npmjs.org/camoufox-js/-/camoufox-js-0.12.0.tgz";
+// SHA-512 SRI from the camoufox-js@0.12.0 entry in bun.lock.
+const CAMOUFOX_ARCHIVE_SHA512: &str = "5af5ab48be881fb362c6b981e0f33534e0f1f5c63647e57f8eff63ae61cc5654782073f7ba178feb0861bf4c6ca1584594a204ae4cb9698c7bb80ee810203f4e";
+const WEBGL_DATA_SHA256: &str = "d293cabe7b546bf4ac3a2fb6c3cb6aee9891910659299d61fa2c88944d38c45d";
+const CAMOUFOX_ENTRY: &str = "package/dist/data-files/webgl_data.db";
 
 fn check(ok: bool) -> io::Result<()> {
     ok.then_some(())
@@ -60,6 +66,23 @@ fn check(ok: bool) -> io::Result<()> {
 
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+fn unpack_camoufox(bytes: Vec<u8>, archive_sha512: &str, file_sha256: &str) -> io::Result<Vec<u8>> {
+    check(hex::encode(Sha512::digest(&bytes)) == archive_sha512)?;
+    let decoder = flate2::read::GzDecoder::new(Cursor::new(bytes));
+    let mut archive = tar::Archive::new(decoder);
+    for item in archive.entries()? {
+        let entry = item?;
+        if entry.path()? == Path::new(CAMOUFOX_ENTRY) {
+            check(entry.header().entry_type().is_file() && entry.size() <= LIMIT)?;
+            let mut data = Vec::with_capacity(entry.size() as usize);
+            entry.take(LIMIT + 1).read_to_end(&mut data)?;
+            check(data.len() as u64 <= LIMIT && digest(&data) == file_sha256)?;
+            return Ok(data);
+        }
+    }
+    Err(io::Error::other("Missing pinned Camoufox WebGL data"))
 }
 
 fn unpack(image: &Image, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
@@ -109,6 +132,29 @@ async fn fetch(image: &Image) -> io::Result<Vec<u8>> {
     unpack(image, bytes)
 }
 
+async fn fetch_webgl_data() -> io::Result<Vec<u8>> {
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .no_gzip()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(io::Error::other)?;
+    let mut response = client
+        .get(CAMOUFOX_URL)
+        .send()
+        .await
+        .map_err(io::Error::other)?;
+    check(response.status() == 200 && response.content_length().unwrap_or(0) <= LIMIT)?;
+    let mut bytes = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
+        check((bytes.len() + chunk.len()) as u64 <= LIMIT)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    unpack_camoufox(bytes, CAMOUFOX_ARCHIVE_SHA512, WEBGL_DATA_SHA256)
+}
+
 // Pin the actual object, not just its spelling. OPEN_REPARSE_POINT avoids
 // following a last-component swap. Keep the handles through child exit.
 fn pin(path: &Path, directory: bool) -> io::Result<File> {
@@ -155,10 +201,11 @@ fn install(root: &Path, cache: &Path) -> io::Result<()> {
         .build()?;
     let bun = rt.block_on(fetch(&BUN))?;
     let node = rt.block_on(fetch(&NODE_JS))?;
-    publish(root, cache, &bun, &node)
+    let webgl = rt.block_on(fetch_webgl_data())?;
+    publish(root, cache, &bun, &node, &webgl)
 }
 
-fn publish(root: &Path, cache: &Path, bun: &[u8], node: &[u8]) -> io::Result<()> {
+fn publish(root: &Path, cache: &Path, bun: &[u8], node: &[u8], webgl: &[u8]) -> io::Result<()> {
     let stage = root.join(format!(
         ".runtime-{}",
         hex::encode(rand::random::<[u8; 16]>())
@@ -169,6 +216,7 @@ fn publish(root: &Path, cache: &Path, bun: &[u8], node: &[u8]) -> io::Result<()>
     let files = [
         (BUN.name, bun),
         (NODE_JS.name, node),
+        (WEBGL_DATA, webgl),
         ("empty.toml", CONFIG),
     ];
     for (name, bytes) in files {
@@ -317,10 +365,11 @@ impl Runtime {
             Ok(_) => (),
         }
         pins.push(pin(&cache, true)?);
-        check(fs::read_dir(&cache)?.count() == 3)?;
+        check(fs::read_dir(&cache)?.count() == 4)?;
         for image in [&BUN, &NODE_JS] {
             pins.push(verified(&cache.join(image.name), image.sha)?);
         }
+        pins.push(verified(&cache.join(WEBGL_DATA), WEBGL_DATA_SHA256)?);
         let config = cache.join("empty.toml");
         pins.push(verified(&config, &digest(CONFIG))?);
         Ok(Self {
@@ -363,13 +412,41 @@ mod tests {
         std::thread::scope(|scope| {
             for id in [b"one", b"two"] {
                 let target = &cache;
-                scope.spawn(move || publish(root, target, id, id).unwrap());
+                scope.spawn(move || publish(root, target, id, id, id).unwrap());
             }
         });
         let winner = fs::read(cache.join(BUN.name)).unwrap();
         assert!(winner == b"one" || winner == b"two");
         assert_eq!(fs::read(cache.join(NODE_JS.name)).unwrap(), winner);
+        assert_eq!(fs::read(cache.join(WEBGL_DATA)).unwrap(), winner);
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn camoufox_archive_and_webgl_file_are_both_pinned() {
+        use flate2::{write::GzEncoder, Compression};
+        use tar::{Builder, Header};
+        let data = b"synthetic sqlite bytes";
+        let mut raw = vec![];
+        {
+            let encoder = GzEncoder::new(&mut raw, Compression::default());
+            let mut tar = Builder::new(encoder);
+            let mut header = Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, CAMOUFOX_ENTRY, &data[..])
+                .unwrap();
+            tar.finish().unwrap();
+        }
+        let archive_sha = hex::encode(Sha512::digest(&raw));
+        let file_sha = digest(data);
+        assert_eq!(
+            unpack_camoufox(raw.clone(), &archive_sha, &file_sha).unwrap(),
+            data
+        );
+        assert!(unpack_camoufox(raw.clone(), "00", &file_sha).is_err());
+        assert!(unpack_camoufox(raw, &archive_sha, "00").is_err());
     }
 
     #[test]
