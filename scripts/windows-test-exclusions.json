@@ -37,8 +37,9 @@
     { "file": "proxy-live.test.ts", "name": "wrong SOCKS5 credentials block browser egress", "reason": "Explicit live browser and proxy credentials are supplied" },
     { "file": "proxy-live.test.ts", "name": "wrong HTTP credentials block browser egress", "reason": "Explicit live browser and proxy credentials are supplied" }
   ],
-  "environmentConditional": [
-    { "file": "ports.test.ts", "name": "probePortFree reports a bound port as not free", "reason": "Loopback socket binding is unavailable in the runner" },
-    { "file": "proxy-relay.test.ts", "name": "an upstream that answers directly stays direct; one that hangs up unanswered moves to the proxy software", "reason": "The runner has no non-loopback IPv4 address" }
+  "minimumPassed": { "windows": 2554, "linux": 2575 },
+  "commonRequired": [
+    { "file": "ports.test.ts", "name": "probePortFree reports a bound port as not free" },
+    { "file": "proxy-relay.test.ts", "name": "an upstream that answers directly stays direct; one that hangs up unanswered moves to the proxy software" }
   ]
 }

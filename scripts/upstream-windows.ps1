@@ -88,17 +88,19 @@ bun run desktop:prepare
 if ($LASTEXITCODE) { throw 'Rust test resources unavailable' }
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 if ($LASTEXITCODE) { throw 'Rust formatting failed' }
-$rustLog = "$env:RUNNER_TEMP/rust-tests.log"
-cargo test --locked --manifest-path src-tauri/Cargo.toml --features managed-portable 2>&1 | Tee-Object -FilePath $rustLog
-if ($LASTEXITCODE) { throw 'Rust tests failed' }
-$rows = [regex]::Matches((Get-Content $rustLog -Raw), '(?m)^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;')
-$passed = 0
-foreach ($row in $rows) {
-  $passed += [int]$row.Groups[1].Value
-  if ([int]$row.Groups[2].Value -or [int]$row.Groups[3].Value) { throw 'Failed or ignored Rust tests' }
+foreach ($feature in 'managed-portable', 'managed-portable-slim') {
+  $rustLog = "$env:RUNNER_TEMP/rust-tests-$feature.log"
+  cargo test --locked --manifest-path src-tauri/Cargo.toml --features $feature 2>&1 | Tee-Object -FilePath $rustLog
+  if ($LASTEXITCODE) { throw "Rust tests failed for $feature" }
+  $rows = [regex]::Matches((Get-Content $rustLog -Raw), '(?m)^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;')
+  $passed = 0
+  foreach ($row in $rows) {
+    $passed += [int]$row.Groups[1].Value
+    if ([int]$row.Groups[2].Value -or [int]$row.Groups[3].Value) { throw "Failed or ignored Rust tests for $feature" }
+  }
+  if (!$passed) { throw "No passing Rust tests for $feature" }
+  "Rust tests ($feature) passed $passed, failed 0, ignored 0" | Add-Content $env:GITHUB_STEP_SUMMARY
 }
-if (!$passed) { throw 'No passing Rust tests' }
-"Rust tests passed $passed, failed 0, ignored 0" | Add-Content $env:GITHUB_STEP_SUMMARY
 Assert-ExactTree --after-cargo
 cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'Cannot prepare Slim dependencies' }

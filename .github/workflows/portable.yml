@@ -113,6 +113,7 @@ jobs:
           "ALIASMODE_FIREFOX_ARCHIVE=$file" | Add-Content $env:GITHUB_ENV
       - run: bun run portable:build --debug
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features portable
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features managed-portable-slim
       - run: pwsh -NoProfile -File scripts/test-portable.ps1
       - name: Confirm the original portable check preserved tracked files
         run: node scripts/verify-tracked.mjs $env:GITHUB_SHA --after-cargo
